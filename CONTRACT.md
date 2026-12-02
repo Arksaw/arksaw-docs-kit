@@ -101,7 +101,12 @@ flowchart LR
 `id` is required on a fenced block, because the block has no file name to take a slug from
 (`mermaid.id` when it is missing). `alt` and `caption` are optional, as for images. A Mermaid
 image must be alone in its paragraph (`mermaid.inline` otherwise). A fenced `mermaid` block
-without attributes is an error and stays a code block.
+without attributes, or with them but no space after `mermaid`, is an error (`mermaid.id`,
+`directive.syntax`) and stays a code block. A source over 50,000 characters, which Mermaid
+refuses to draw, is `mermaid.too_large`.
+
+Diagrams carry no links and no images: in the browser, `click` links and callbacks, links in
+labels, sequence-diagram `link`/`links` menus and image shapes are removed or refused (section 4).
 
 `check` does not validate Mermaid syntax: Mermaid is ESM-only, needs a browser DOM and is several
 megabytes, so it cannot run in the compiler (which loads from CommonJS and runs in the site's
@@ -112,16 +117,18 @@ the reader, and the author in `arksaw-docs serve`, see its source with a short e
 file: `$ref`s inside the document (`#/…`) are followed, references to other files or URLs are
 an error. Swagger 2.0 documents are an error that says to convert to OpenAPI 3. A `$ref` inside
 data (`example`, `default`, `const`, `enum`, an Example Object's `value`) is data, not a
-reference.
+reference. A page shows at most five OpenAPI references (`openapi.too_many`).
 
 Diagrams, Mermaid files and OpenAPI documents may be at most 5 MB (`media.too_large`); SVG
 diagrams keep their own 1 MB limit (`svg.invalid`).
 
 ### Asset slugs
 
-Every asset has a slug: the file name without its extension, lower-cased, with each run of
-characters outside `[a-z0-9]` replaced by one hyphen and leading and trailing hyphens removed
-(`Payoff Chart.png` is `payoff-chart`). A pointer file uses the name of the file it stands for.
+Every asset has a slug: the file name without its extension, with accents removed (Unicode NFKD,
+combining marks dropped), lower-cased, with each run of characters outside `[a-z0-9]` replaced by
+one hyphen and leading and trailing hyphens removed (`Payoff Chart.png` is `payoff-chart`,
+`Résumé.png` is `resume`). A name with letters or digits that have no `a-z`/`0-9` form
+(`日本.png`, `straße.png`) is `asset.slug.invalid`: the author renames the file. A pointer file uses the name of the file it stands for.
 A fenced Mermaid block uses its `id`, which must already be in that form.
 
 Within one project, a slug is unique per kind. Two different source files of the same kind with
@@ -147,7 +154,9 @@ export const contentCss: string;          // CSS for article content and compone
 export const FORMAT_VERSION: 2;           // of Build; the manifest's `arksaw: 1` is unchanged
 export function sanitizeSvg(source: string): string;   // the standalone, safe form of a diagram;
                                                        // throws when the source is not a usable SVG
-export const clientAssets: { mermaid: string };        // absolute path of a browser script, section 4
+export const clientAssets: { mermaid: string };        // absolute path of a browser script, section 4:
+                                                       // dist/browser/mermaid.js in the package, also
+                                                       // exported as @arksaw/docs-kit/mermaid.js
 
 export interface CompileOptions {
   includeDrafts?: boolean;                // default false
@@ -291,16 +300,27 @@ The resolver is asked only about images and videos. The other three kinds are fi
   (`data-ak-alt` and the caption only when given). A page that has one lists `mermaid` in
   `features`. For such a page the host serves `clientAssets.mermaid` from its own origin and
   includes it as a script (`<script src="…" defer>`; it also works when loaded late). The script
-  is self-contained (it carries Mermaid 12.3.0), hides each source block and draws the diagram
-  after it in `<div class="ak-mermaid-diagram">`, with `role="img"` and the alt text as
-  `aria-label`. It runs Mermaid in its strict security mode, takes its colours from the `--ak-*`
-  properties where the figure is, and redraws when the theme changes (`prefers-color-scheme`,
-  and `data-theme`, `class` or `style` changing on `<html>` or `<body>`). Figures added to the
-  page later (a client-side navigation) are drawn automatically; `window.arksawMermaid.run()`
-  forces a pass. On failure the source stays visible after a
-  `<p class="ak-mermaid-error" role="status">` with a short message; image shapes are refused,
-  and nothing in a drawing loads from elsewhere. Without scripts the reader sees the source. The
-  host's content security policy needs only to let that script run (below).
+  is self-contained (it carries Mermaid 12.3.0; licences in `THIRD_PARTY_NOTICES.txt` beside
+  it), hides each source block and draws the diagram after it in
+  `<div class="ak-mermaid-diagram">`, with `role="img"` and an `aria-label` of the alt text (else
+  the caption, else "Diagram"). It takes its colours from the `--ak-*` properties where the
+  figure is, and redraws when the theme changes (`prefers-color-scheme`, and `data-theme`,
+  `class` or `style` changing on `<html>` or `<body>`). Figures added to the page later (a
+  client-side navigation) are drawn automatically; `window.arksawMermaid.run()` forces a pass.
+  Loading the script twice is harmless. On failure the source stays visible after a
+  `<p class="ak-mermaid-error" role="status">` with a short message. Without scripts the reader
+  sees the source.
+
+  How it is kept safe: Mermaid runs only inside a hidden `srcdoc` frame the script adds to the
+  page (`<iframe title="Mermaid renderer" aria-hidden="true">`, same origin, loading the same
+  script), in strict mode, with a policy of its own (`default-src 'none'`), label HTML limited to
+  text formatting, and its security settings locked against `%%{init}%%` directives; the host
+  page's own objects are never changed. The drawing comes back as markup and is rebuilt in the
+  host page from allowlists: drawing elements and attributes only (no links, forms, images,
+  media or other loading elements; `title` and `desc` as text), every id prefixed with the
+  drawing's own id (`ak-mermaid-<token>-<n>`), CSS kept only in rules scoped to that id and only
+  declarations that cannot load anything or move the drawing. A diagram causes no request of any
+  kind, same-origin included, with or without a content security policy.
 - **OpenAPI** references are static HTML: one `h2` per tag, one `h3` per operation (method, path,
   summary), then parameters, request body, responses and schemas, with examples as code blocks.
   There is no request console. A document that does not parse or validate is an error
@@ -308,14 +328,22 @@ The resolver is asked only about images and videos. The other three kinds are fi
 
 - **OpenAPI** markup: `<section class="ak-openapi" data-ak-asset="openapi/<slug>">`, then the
   caption as `<p class="ak-openapi-caption">` when given, then the reference. Operations are
-  grouped under their first tag, in the order of the document's `tags` list and then of first
+  listed under each of their tags, in the order of the document's `tags` list and then of first
   use; untagged operations go under "Operations" (or "Other operations" when there are tagged
   ones). After them come "Webhooks" (3.1 `webhooks`) and "Schemas" (an `h2`, with an `h3` per
   `components.schemas` entry, which references to it link to). Heading ids are made unique on the
   page; an operation's id comes from its `operationId` (lower-cased, as heading ids are) or else
   from its method and path. Headings from the reference are not checked against section schemas.
-  A document too large to draw in full is drawn in part, with the warning `openapi.truncated`; a
-  path that does not start with "/" is the warning `openapi.path`.
+  Callbacks and response links are listed with the operation. Anything the reference does not
+  show (an unsupported schema keyword such as `contains`, a media type's `encoding`) is the
+  warning `openapi.unsupported`, naming it; `x-` extensions are ignored. A reference stops at
+  about 4 MB of HTML or 40,000 schema nodes and is drawn in part, with the warning
+  `openapi.truncated`; a path that does not start with "/" is the warning `openapi.path`.
+  Parameter tables have a visually hidden caption (class `ak-visually-hidden`) and examples are
+  focusable (`tabindex="0"`) so they scroll from the keyboard.
+
+A page or update whose HTML would exceed 10 MB is the error `page.too_large`, and its HTML is
+empty.
 
 Every figure the compiler emits for an asset carries `data-ak-asset="<kind>/<slug>"`, so the host
 can link it to the item's history: the diagram figure or inline span, the Mermaid figure, the
@@ -328,14 +356,15 @@ Measured in Chromium (Playwright) with the preview's pages served under the poli
 across sixteen Mermaid diagram types (flowchart, sequence, class, state, ER, Gantt, pie, mindmap,
 git graph, journey, timeline, architecture, block, quadrant, XY, Sankey, with KaTeX maths):
 
-- **Mermaid needs only `script-src 'self'`** (the script served from the host's origin). It works
-  under `default-src 'self'`, and under `default-src 'none'; script-src 'self'`, with no policy
-  violation. It needs nothing in `style-src`, `style-src-elem`, `style-src-attr`, `img-src`,
-  `font-src` or `connect-src`, and no `'unsafe-eval'` or `'unsafe-inline'`: the script moves
-  Mermaid's `<style>` elements and style attributes into CSSOM (constructed style sheets and
-  `element.style`), which content security policies do not govern.
-- It does **not** work with Trusted Types (`require-trusted-types-for 'script'`): Mermaid assigns
-  `innerHTML`.
+- **Mermaid needs only `script-src 'self'`** (the script served from the host's origin; the
+  renderer frame loads the same URL). It works under `default-src 'self'`, under
+  `default-src 'none'; script-src 'self'`, and with `frame-src 'none'` or `child-src 'none'`
+  (a `srcdoc` frame is not subject to them), with no policy violation. It needs nothing in
+  `style-src`, `style-src-elem`, `style-src-attr`, `img-src`, `font-src` or `connect-src`, and
+  no `'unsafe-eval'` or `'unsafe-inline'`: Mermaid's CSS goes through CSSOM (constructed style
+  sheets and `element.style`), which content security policies do not govern.
+- It does **not** work with Trusted Types (`require-trusted-types-for 'script'`): the script
+  assigns `srcdoc` and Mermaid assigns `innerHTML`.
 - **Inlined SVG diagrams** are a different case: a diagram whose source has a `<style>` element
   needs `style-src-elem 'unsafe-inline'` (or the hash of each block), and one with `style`
   attributes needs `style-src-attr 'unsafe-inline'`. Their CSS is sanitised and scoped to the
