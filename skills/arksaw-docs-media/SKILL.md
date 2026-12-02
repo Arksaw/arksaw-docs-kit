@@ -128,7 +128,8 @@ flowchart LR
 - Use a `.mmd` file when the diagram is shown on more than one page or is long; a fenced block when it belongs to one page.
 - A Mermaid figure goes in its own paragraph; inside a sentence it is an error (`mermaid.inline`).
 - The site draws it in the reader's browser, with the page's light or dark colours: do not set colours, themes or `%%{init}%%` in the source. Without scripts the reader sees the source, so keep node names readable.
-- Diagrams are drawings, not pages: `click` links and callbacks, sequence-diagram `link`/`links` menus and links in labels are removed, and image shapes (`img@{...}`) make the diagram fail (use a screenshot or an SVG instead). Labels are text; bold, italic, line breaks and code survive, while HTML such as images, forms and `style` is removed. `%%{init}%%` cannot change the theme or security settings. Mermaid refuses sources over 50,000 characters (`mermaid.too_large`).
+- Supported types: flowchart, sequence, class, state, entity relationship, Gantt, pie, mindmap, git graph, user journey, timeline, architecture (built-in icons only), block, quadrant, XY chart, Sankey, requirement, C4, packet, kanban, radar, treemap, Venn, Ishikawa, and KaTeX maths in labels (`$$x^2$$`).
+- Not supported, by design: links (`click`, `link`/`links` in sequence diagrams, links in labels are removed), images (image shapes `img@{...}` make the diagram fail; use a screenshot or an SVG), HTML in labels beyond bold, italic, line breaks and code, icon packs other than the built-in ones, animation (animated edges are drawn still), and `%%{init}%%` changes to the theme or security settings. Styling with `classDef` and `style` works for colours, strokes and text, not for images or CSS variables. Mermaid refuses sources over 50,000 characters (`mermaid.too_large`).
 - `check` does not validate Mermaid syntax. Look at every diagram in `npx arksaw-docs serve`: a diagram that does not parse shows its source and an error there and on the site.
 
 ## OpenAPI references
@@ -148,4 +149,4 @@ Generate the API's OpenAPI 3.0 or 3.1 document (YAML or JSON) and show it on a p
 
 ## Reference
 
-Documented in the docs-kit repository (`Arksaw/arksaw-docs-kit`) at `docs/format/media.md`, published at https://projects.arksaw.com/projects/docs-kit/docs/format/media once the kit's own docs are published. The repository copy always exists.
+Documented at https://projects.arksaw.com/projects/arksaw-docs/docs/format/media and https://projects.arksaw.com/projects/arksaw-docs/docs/format/diagrams; the source is `docs/format/` in the `Arksaw/arksaw-docs` repository.

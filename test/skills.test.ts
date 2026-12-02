@@ -63,33 +63,46 @@ describe('shipped skills', () => {
       // Instructions every skill carries.
       expect(parts!.body, name).toContain("The project's own AGENTS.md or CLAUDE.md wins");
       expect(parts!.body, name).toContain('npx arksaw-docs check');
-      expect(parts!.body, name).toContain('https://projects.arksaw.com/projects/docs-kit/docs/');
-      expect(parts!.body, name).toContain('Arksaw/arksaw-docs-kit');
+      expect(parts!.body, name).toContain('https://projects.arksaw.com/projects/arksaw-docs/docs/');
+      expect(parts!.body, name).toContain('the `Arksaw/arksaw-docs` repository');
       expect(text.split('\n').length, name).toBeLessThan(500);
     }
     expect((await shippedSkills()).map((s) => s.name)).toEqual(NAMES);
   });
 
-  it('link only to kit docs pages that exist', async () => {
+  // The kit's documentation is published from Arksaw/arksaw-docs (docs/), which CI here cannot
+  // read, so the pages the skills may link to are listed. Keep it in step with that repository.
+  const PUBLISHED_PAGES = new Set([
+    'publishing/publishing-from-ci',
+    'publishing/skills',
+    'cli/scaffolding',
+    'format',
+    'format/pages',
+    'format/directives',
+    'format/media',
+    'format/diagrams',
+    'format/manifest',
+    'format/section-schemas',
+    'format/updates',
+  ]);
+
+  it('link only to published docs pages that exist', async () => {
     for (const name of NAMES) {
       const text = await readFile(path.join(repo, 'skills', name, 'SKILL.md'), 'utf8');
-      for (const [, page] of text.matchAll(/https:\/\/projects\.arksaw\.com\/projects\/docs-kit\/docs\/([\w/-]*)/g)) {
-        const file = page ? path.join(repo, 'docs', `${page}.md`) : path.join(repo, 'docs/index.md');
-        const asFolder = path.join(repo, 'docs', page!, 'index.md');
-        expect(existsSync(file) || existsSync(asFolder), `${name} links to ${page}`).toBe(true);
-      }
-      for (const [, file] of text.matchAll(/`(docs\/[\w/-]+\.md)`/g)) {
-        expect(existsSync(path.join(repo, file!)), `${name} names ${file}`).toBe(true);
+      const links = [...text.matchAll(/https:\/\/projects\.arksaw\.com\/projects\/([\w-]+)\/docs\/?([\w/-]*)/g)];
+      expect(links.length, name).toBeGreaterThan(0);
+      for (const [, project, page] of links) {
+        expect(project, name).toBe('arksaw-docs');
+        expect(PUBLISHED_PAGES.has(page!), `${name} links to ${page}`).toBe(true);
       }
     }
   });
 
-  it('the ci skill and docs/github-action.md show exactly the workflow init writes', async () => {
+  it('the ci skill shows exactly the workflow init writes', async () => {
     const workflow = docsWorkflow(kitVersion());
     expect(workflow).toContain(`uses: Arksaw/arksaw-docs-kit@v${kitVersion()}`);
     expect(await readFile(path.join(repo, 'skills/arksaw-docs-ci/SKILL.md'), 'utf8')).toContain(`\`\`\`yaml\n${workflow}\`\`\``);
-    expect(await readFile(path.join(repo, 'docs/github-action.md'), 'utf8')).toContain(`\`\`\`yaml\n${workflow}\`\`\``);
-    for (const file of ['README.md', 'docs/index.md', 'skills/arksaw-docs-setup/SKILL.md']) {
+    for (const file of ['README.md', 'skills/arksaw-docs-setup/SKILL.md']) {
       const text = await readFile(path.join(repo, file), 'utf8');
       for (const [, v] of text.matchAll(/arksaw-docs-kit[#@]v(\d+\.\d+\.\d+)/g)) expect(v, file).toBe(kitVersion());
     }

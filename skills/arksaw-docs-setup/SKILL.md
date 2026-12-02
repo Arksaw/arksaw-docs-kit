@@ -68,4 +68,4 @@ The workflow is already written. For registering the project on the site, reposi
 
 ## Reference
 
-Documented in the docs-kit repository (`Arksaw/arksaw-docs-kit`) at `docs/cli.md`, `docs/format/manifest.md` and `docs/format/section-schemas.md`, published under https://projects.arksaw.com/projects/docs-kit/docs/ once the kit's own docs are published. The repository copy always exists.
+Documented at https://projects.arksaw.com/projects/arksaw-docs/docs/cli/scaffolding, https://projects.arksaw.com/projects/arksaw-docs/docs/format/manifest and https://projects.arksaw.com/projects/arksaw-docs/docs/format/section-schemas; the source is `docs/` in the `Arksaw/arksaw-docs` repository.

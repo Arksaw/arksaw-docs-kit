@@ -30,6 +30,7 @@ export function parseYaml(text: string, firstLine = 1): ParsedYaml {
   }));
   if (!errors.length) errors.push(...duplicateKeys(doc, lineAt));
 
+  const indexes = new WeakMap<object, Map<string, { key: unknown; value: unknown }>>();
   return {
     value: errors.length ? undefined : doc.toJS({ maxAliasCount: 50 }),
     errors,
@@ -38,7 +39,15 @@ export function parseYaml(text: string, firstLine = 1): ParsedYaml {
       let line: number | undefined;
       for (const key of path) {
         if (!isMap(node)) return line;
-        const pair = node.items.find((p) => isPair(p) && isScalar(p.key) && String(p.key.value) === key);
+        // Each mapping is indexed once, on first use, so a lookup per key stays constant time
+        // however many keys the file has (one diagnostic per unknown key is common).
+        let index = indexes.get(node);
+        if (!index) {
+          index = new Map();
+          for (const p of node.items) if (isPair(p) && isScalar(p.key) && !index.has(String(p.key.value))) index.set(String(p.key.value), p);
+          indexes.set(node, index);
+        }
+        const pair = index.get(key);
         if (!pair) return line;
         line = lineAt(isScalar(pair.key) ? pair.key.range?.[0] : undefined) ?? line;
         node = pair.value;
@@ -80,7 +89,7 @@ function duplicateKeys(doc: Document.Parsed, lineAt: (offset: number | undefined
       for (const pair of node.items) {
         if (isScalar(pair.key)) {
           const key = String(pair.key.value);
-          if (seen.has(key)) found.push({ message: `Map keys must be unique; "${key.slice(0, 80)}" is repeated`, line: lineAt(pair.key.range?.[0]) });
+          if (seen.has(key) && found.length < 20) found.push({ message: `Map keys must be unique; "${key.slice(0, 80)}" is repeated`, line: lineAt(pair.key.range?.[0]) });
           seen.add(key);
         }
         stack.push(pair.value);

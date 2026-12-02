@@ -1,11 +1,24 @@
-// The renderer: runs in a hidden srcdoc frame the host-page script creates, never in the host page
-// itself. The frame's own policy (a meta CSP of default-src 'none') blocks every load, so nothing
-// Mermaid puts in the frame's DOM while drawing can make a request; the frame's policy also
-// combines with the host's, so Mermaid's CSS is routed through CSSOM here, where the changes to
-// DOM prototypes are visible to nobody but Mermaid. The drawing goes back to the host page as
-// markup, where sanitize.ts rebuilds it from allowlists.
+// The renderer: runs in a hidden, sandboxed srcdoc frame the host-page script creates
+// (sandbox="allow-scripts": an opaque origin, so nothing here can reach the host page, its DOM or
+// its cookies), never in the host page itself. The frame's own policy (a meta CSP of default-src
+// 'none') blocks every load, so nothing Mermaid puts in the frame's DOM while drawing can make a
+// request; the frame's policy also combines with the host's, so Mermaid's CSS is routed through
+// CSSOM here, where the changes to DOM prototypes are visible to nobody but Mermaid. Requests and
+// drawings travel over a MessageChannel the host hands over once; the drawing goes back as markup,
+// which sanitize.ts rebuilds from allowlists in the host page.
 
-export const RENDERER = Symbol.for('arksaw.docs-kit.mermaid.renderer');
+/** The message the host page sends, once, with the port to use. */
+export const INIT = 'arksaw-mermaid-init';
+
+export interface RenderRequest {
+  request: number;
+  id: string;
+  source: string;
+  themeVariables: Record<string, string | boolean>;
+  font: string;
+}
+
+export type RenderReply = { request: number; ok: true; svg: string; css: string } | { request: number; ok: false; message: string };
 
 export interface Renderer {
   render(id: string, source: string, themeVariables: Record<string, string | boolean>, font: string): Promise<{ svg: string; css: string }>;
@@ -13,10 +26,15 @@ export interface Renderer {
 
 /** Elements and attributes that load something; removed before anything reaches the frame's DOM. */
 const LOADING = 'img, image, picture, source, video, audio, iframe, frame, object, embed, script, link, meta, base, input, form, button, textarea, select, a, use';
-const RESOURCE_ATTRIBUTES = ['src', 'srcset', 'href', 'xlink:href', 'poster', 'background', 'action', 'formaction', 'data', 'id', 'name'];
+const RESOURCE_ATTRIBUTES = ['src', 'srcset', 'href', 'xlink:href', 'poster', 'background', 'action', 'formaction', 'data'];
 
-/** CSS values that can load something (checked on serialised CSSOM, so escapes are resolved). */
-const LOADING_VALUE = /url\(|image-set\(|image\(|cross-fade\(|src\(|element\(|paint\(|expression\(/i;
+/**
+ * CSS values refused in the frame too, so a load is never even attempted: anything that can load,
+ * indirect (var() to a custom property, attr()) or hide either (a backslash escape). Custom
+ * properties are removed altogether.
+ */
+const UNSAFE_VALUE = /\\|var\(|url\(|image-set\(|image\(|cross-fade\(|src\(|element\(|paint\(|attr\(|expression\(|env\(/i;
+const unsafe = (name: string, value: string) => name.startsWith('--') || UNSAFE_VALUE.test(value);
 
 function stripLoading(holder: Element): void {
   for (const el of [...holder.querySelectorAll(LOADING)]) el.remove();
@@ -26,6 +44,21 @@ function stripLoading(holder: Element): void {
     }
   }
 }
+
+const LABEL_TAGS = ['b', 'strong', 'i', 'em', 'u', 's', 'sub', 'sup', 'small', 'br', 'span', 'p', 'div', 'code'];
+const ICON_TAGS = ['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath', 'title', 'desc'];
+const MATH_TAGS = [
+  'math', 'semantics', 'annotation', 'mrow', 'mi', 'mo', 'mn', 'ms', 'mtext', 'mspace', 'msup', 'msub', 'msubsup', 'mfrac',
+  'msqrt', 'mroot', 'mover', 'munder', 'munderover', 'mtable', 'mtr', 'mtd', 'mstyle', 'mpadded', 'mphantom', 'menclose',
+];
+const LABEL_ATTRIBUTES = [
+  'class', 'style', 'id', 'viewBox', 'width', 'height', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'd', 'points',
+  'fill', 'fill-rule', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-opacity', 'opacity',
+  'transform', 'clip-path', 'clip-rule', 'offset', 'stop-color', 'stop-opacity', 'gradientUnits', 'gradientTransform', 'preserveAspectRatio',
+  'aria-hidden', 'role', 'xmlns', 'mathvariant', 'display', 'encoding', 'stretchy', 'fence', 'separator', 'lspace', 'rspace', 'accent',
+  'accentunder', 'columnalign', 'rowspacing', 'columnspacing', 'depth', 'scriptlevel', 'displaystyle', 'linethickness', 'notation',
+  'minsize', 'maxsize', 'movablelimits', 'largeop', 'symmetric',
+];
 
 export function startRenderer(): void {
   const element = Element.prototype;
@@ -71,7 +104,7 @@ export function startRenderer(): void {
       return;
     }
     // No handlers, and nothing that loads, ever set on an element.
-    if (lower.startsWith('on') || (RESOURCE_ATTRIBUTES.includes(lower) && lower !== 'id' && !String(value).trim().startsWith('#'))) return;
+    if (lower.startsWith('on') || (RESOURCE_ATTRIBUTES.includes(lower) && !String(value).trim().startsWith('#'))) return;
     setAttribute.call(this, name, value);
   };
   // Inline styles: any declaration that could load is removed before a style recalculation can
@@ -82,11 +115,11 @@ export function startRenderer(): void {
   const removeLoading = (style: CSSStyleDeclaration) => {
     for (let i = style.length - 1; i >= 0; i--) {
       const prop = style.item(i);
-      if (LOADING_VALUE.test(style.getPropertyValue(prop))) style.removeProperty(prop);
+      if (unsafe(prop, style.getPropertyValue(prop))) style.removeProperty(prop);
     }
   };
   declaration.setProperty = function (this: CSSStyleDeclaration, prop: string, value: string | null, priority?: string) {
-    if (value !== null && LOADING_VALUE.test(String(value))) return;
+    if (value !== null && unsafe(String(prop), String(value))) return;
     setProperty.call(this, prop, value, priority);
   };
   Object.defineProperty(declaration, 'cssText', {
@@ -162,11 +195,13 @@ export function startRenderer(): void {
           themeVariables,
           fontFamily: font,
           suppressErrorRendering: true,
-          // Labels: text formatting only, nothing that loads, links, names or styles.
+          // What Mermaid passes through DOMPurify (labels, icons, KaTeX output): text formatting,
+          // drawing SVG and MathML; nothing that loads, links, or submits. The host page's own
+          // allowlist (sanitize.ts) is the final gate.
           dompurifyConfig: {
-            ALLOWED_TAGS: ['b', 'strong', 'i', 'em', 'u', 's', 'sub', 'sup', 'small', 'br', 'span', 'p', 'div', 'code'],
-            ALLOWED_ATTR: ['class'],
-            FORBID_ATTR: ['style', 'src', 'srcset', 'poster', 'background', 'href', 'xlink:href', 'id', 'name', 'action', 'formaction'],
+            ALLOWED_TAGS: [...LABEL_TAGS, ...ICON_TAGS, ...MATH_TAGS],
+            ALLOWED_ATTR: LABEL_ATTRIBUTES,
+            FORBID_ATTR: ['src', 'srcset', 'poster', 'background', 'href', 'xlink:href', 'action', 'formaction', 'name'],
             ALLOW_DATA_ATTR: false,
           },
           // A diagram's %%{init}%% directive cannot change any of these.
@@ -190,5 +225,29 @@ export function startRenderer(): void {
       }
     },
   };
-  (window as unknown as Record<symbol, Renderer>)[RENDERER] = renderer;
+  // The host page hands over a port once; every request comes over it, every reply goes back
+  // over it. Nothing else is listened to.
+  let port: MessagePort | null = null;
+  window.addEventListener('message', (event) => {
+    if (port || event.source !== window.parent || (event.data as { type?: unknown } | null)?.type !== INIT || !event.ports[0]) return;
+    port = event.ports[0];
+    port.postMessage({ ready: true });
+    let queue = Promise.resolve();
+    port.onmessage = (message) => {
+      const data = message.data as Partial<RenderRequest> | null;
+      if (!data || typeof data.request !== 'number' || typeof data.id !== 'string' || typeof data.source !== 'string') return;
+      const req = data as RenderRequest;
+      queue = queue.then(async () => {
+        let reply: RenderReply;
+        try {
+          const { svg, css } = await renderer.render(req.id, req.source, req.themeVariables ?? {}, String(req.font ?? ''));
+          reply = { request: req.request, ok: true, svg, css };
+        } catch (err) {
+          const text = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err);
+          reply = { request: req.request, ok: false, message: text };
+        }
+        port!.postMessage(reply);
+      });
+    };
+  });
 }

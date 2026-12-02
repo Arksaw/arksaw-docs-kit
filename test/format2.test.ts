@@ -5,9 +5,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { planBundle } from '../src/cli/bundle';
-import { assetSlug } from '../src/compiler/media';
 import { buildSite } from '../src/site/build-site';
-import { clientAssets, compileProject, FORMAT_VERSION, renderHtml, sanitizeSvg } from '../src/index';
+import { assetSlug, clientAssets, compileProject, FORMAT_VERSION, renderHtml, sanitizeSvg } from '../src/index';
 import type { AssetRef, Build, Diagnostic } from '../src/types';
 import { makeProject, MANIFEST, PNG, POINTER, SVG } from './helpers';
 
@@ -27,17 +26,22 @@ const MERMAID = 'flowchart LR\n  a --> b\n';
 
 describe('asset slugs', () => {
   it('follow the contract: name without extension, lower case, runs of other characters to one hyphen', () => {
+    // The contract's own examples.
     expect(assetSlug('Payoff Chart.png')).toBe('payoff-chart');
+    expect(assetSlug('Résumé.png')).toBe('resume');
+    expect(assetSlug('日本.png')).toBeNull();
+    expect(assetSlug('straße.png')).toBeNull();
+    expect(assetSlug('sync-flow')).toBe('sync-flow');
+    // More.
     expect(assetSlug('docs/images/--Wing__v2.Final.JPG')).toBe('wing-v2-final');
     expect(assetSlug('flow.svg')).toBe('flow');
-    // Accents are removed; letters with no a-z form make the name unusable rather than vanish.
     expect(assetSlug('Übersicht.png')).toBe('ubersicht');
     expect(assetSlug('résumé.png')).toBe('resume');
     expect(assetSlug('ﬁle №1.png')).toBe('file-no1');
-    expect(assetSlug('日本.png')).toBe('');
-    expect(assetSlug('map-日本.png')).toBe('');
-    expect(assetSlug('straße.png')).toBe('');
-    expect(assetSlug('___.png')).toBe('');
+    expect(assetSlug('map-日本.png')).toBeNull();
+    expect(assetSlug('___.png')).toBeNull();
+    expect(assetSlug('.hidden')).toBe('hidden');
+    expect(assetSlug('ft-001-video-lock.mp4')).toBe('ft-001-video-lock');
   });
 
   it('are set on every asset, pointers taking the name of the file they stand for', async () => {

@@ -49,9 +49,9 @@ Question: "how should alt text and captions be written for Arksaw docs images?"
    ```
    2 results for "alt text caption"
 
-   1. Media (docs-kit, page format/media)
+   1. Media (arksaw-docs, page format/media)
       Write **alt text** and a caption for every image and video...
-      arksaw-docs docs read docs-kit format/media
+      arksaw-docs docs read arksaw-docs format/media
    ...
    ```
 
@@ -59,7 +59,7 @@ Question: "how should alt text and captions be written for Arksaw docs images?"
 
 3. If the search finds nothing useful, browse instead: `projects` for the slug, then `docs ls <slug> -l` to see every page with its summary, then `docs read` the one whose summary answers the question.
 
-Quote what the page says and name its project and path (`docs-kit`, `format/media`) so a reader can find it.
+Quote what the page says and name its project and path (`arksaw-docs`, `format/media`) so a reader can find it.
 
 ## Structured output
 
@@ -67,7 +67,7 @@ Add `--json` to any command for the API response instead of text, for example to
 
 ```sh
 npx arksaw-docs search "battery sag" --json | jq -r '.results[] | "\(.project) \(.path)"'
-npx arksaw-docs docs ls docs-kit --json | jq -r '.pages[].path'
+npx arksaw-docs docs ls arksaw-docs --json | jq -r '.pages[].path'
 ```
 
 `docs read --json` includes the title, summary, headings, the previous and next pages and the page URL alongside `markdown`.
@@ -81,4 +81,4 @@ npx arksaw-docs docs ls docs-kit --json | jq -r '.pages[].path'
 
 ## Reference
 
-The read commands are documented in the docs-kit repository (`Arksaw/arksaw-docs-kit`) at `docs/cli.md`, published at https://projects.arksaw.com/projects/docs-kit/docs/cli once the kit's own docs are published. The repository copy always exists.
+`npx arksaw-docs help` and `<command> --help` describe every read command. The kit's skills, this one included, are documented at https://projects.arksaw.com/projects/arksaw-docs/docs/publishing/skills; the source is `docs/` in the `Arksaw/arksaw-docs` repository.

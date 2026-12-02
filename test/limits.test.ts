@@ -93,3 +93,49 @@ describe('compile limits', () => {
     expect(html(b, 'big').length).toBeLessThan(1000);
   });
 });
+
+describe('project limits', () => {
+  it('one large OpenAPI document shown on many pages', async () => {
+    let spec = 'openapi: 3.1.0\ninfo: {title: T, version: "1"}\npaths:\n';
+    for (let i = 0; i < 3000; i++) spec += `  /p${i}: {get: {summary: S${i}, responses: {"200": {description: ok}}}}\n`;
+    const files: Record<string, string> = { 'docs/spec.yaml': spec };
+    for (let p = 0; p < 200; p++) files[`docs/p${p}.md`] = `# P${p}\n\n${'::openapi{src="spec.yaml"}\n\n'.repeat(5)}`;
+    const before = process.memoryUsage().heapUsed;
+    const b = await timed(30_000, () => compile(files));
+    const total = b.pages.reduce((n, p) => n + p.html.length, 0);
+    expect(total).toBeLessThan(80_000_000);
+    expect(b.diagnostics.some((d) => d.code === 'project.too_large' || d.code === 'page.too_large')).toBe(true);
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(800_000_000);
+  });
+});
+
+describe('diagnostic limits', () => {
+  it('a _section.yaml with 200,000 unknown keys', async () => {
+    let yaml = 'title: S\n';
+    for (let i = 0; i < 200_000; i++) yaml += `k${i}: ${i}\n`;
+    const b = await timed(8000, () => compile({ 'docs/s/_section.yaml': yaml, 'docs/s/a.md': '# A\n' }));
+    const mine = b.diagnostics.filter((d) => d.file === 'docs/s/_section.yaml');
+    expect(mine.length).toBeLessThanOrEqual(101);
+    expect(mine.find((d) => d.code === 'section.unknown_key')).toMatchObject({ line: 2 });
+    expect(mine.find((d) => d.code === 'diagnostics.truncated')).toMatchObject({ severity: 'warning' });
+  });
+
+  it('front matter with 100,000 duplicate keys', async () => {
+    let fm = '---\n';
+    for (let i = 0; i < 100_000; i++) fm += 'summary: x\n';
+    const b = await timed(6000, () => compile({ 'docs/a.md': `${fm}---\n# A\n` }));
+    const mine = b.diagnostics.filter((d) => d.file === 'docs/a.md');
+    expect(mine.length).toBeLessThanOrEqual(101);
+    expect(b.ok).toBe(false);
+  });
+
+  it('keeps a build failed when the dropped diagnostics include an error', async () => {
+    // 150 warnings first (raw HTML), then an error: the error is past the cap.
+    const body = `${'<b>x</b>\n\n'.repeat(150)}[broken](nowhere.md)\n`;
+    const b = await compile({ 'docs/a.md': `# A\n\n${body}` });
+    const mine = b.diagnostics.filter((d) => d.file === 'docs/a.md');
+    expect(mine.length).toBeLessThanOrEqual(101);
+    expect(mine.find((d) => d.code === 'diagnostics.truncated')).toMatchObject({ severity: 'error' });
+    expect(b.ok).toBe(false);
+  });
+});
