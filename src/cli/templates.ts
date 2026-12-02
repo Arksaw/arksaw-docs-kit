@@ -2,7 +2,7 @@
 // and docs/github-action.md and the arksaw-docs-ci skill show it verbatim (a test keeps them in
 // step).
 
-/** The workflow for a project, pinned to the kit version `version` (e.g. "0.3.0"). */
+/** The workflow for a project, pinned to the kit version `version` (e.g. "0.4.0"). */
 export function docsWorkflow(version: string, branch = 'main'): string {
   return `name: Docs
 

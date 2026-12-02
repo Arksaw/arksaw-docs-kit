@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: Arksaw/arksaw-docs-kit@v0.3.0
+      - uses: Arksaw/arksaw-docs-kit@v0.4.0
         with:
           publish: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 ```
@@ -56,7 +56,7 @@ What it does, and why each part is there:
 
 - **Pull requests run `check` only.** They never publish, and have no path filter, so a required "Docs" check always reports (a path-filtered required check waits forever on pull requests that do not touch docs).
 - **Pushes to the default branch, and manual runs (`workflow_dispatch`) from it, publish.** The push trigger is path-filtered to the docs, so unrelated pushes do not publish.
-- **Pin the action to a tag** (`@v0.3.0` here) and keep it in step with the kit version in the project's `package.json` (`github:Arksaw/arksaw-docs-kit#v0.3.0`), so CI checks with the same rules as your laptop. Upgrade both together.
+- **Pin the action to a tag** (`@v0.4.0` here) and keep it in step with the kit version in the project's `package.json` (`github:Arksaw/arksaw-docs-kit#v0.4.0`), so CI checks with the same rules as your laptop. Upgrade both together.
 - **Permissions are per job**: `contents: read` for the checkout, `id-token: write` for the GitHub OIDC token publish sends. There are no stored secrets; do not add an Arksaw token secret.
 - **Concurrency**: one publish at a time per repository; a newer push replaces a queued older one, so an older publish can never finish last.
 - **Never publish from `pull_request_target`, `issue_comment` or `workflow_run`.** Those events run with the base repository's permissions on behalf of code or people that may not be trusted; the site rejects their tokens (`untrusted_event`).
