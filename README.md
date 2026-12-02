@@ -20,9 +20,13 @@ docs/           project docs; folders are sections, configured by _section.yaml
 updates/        dated posts, YYYY-MM-DD-<slug>.md
 ```
 
-Pages are CommonMark with YAML front matter and three directives (`::toc`, `::video{...}`,
-`:::gallery`). Raw HTML is off. Images use image syntax with the title as caption; SVG diagrams
-are sanitised and inlined so they follow the theme. A folder's `_section.yaml` can enforce a page
+Pages are CommonMark with YAML front matter and four directives (`::toc`, `::video{...}`,
+`::openapi{...}`, `:::gallery`). Raw HTML is off. Images use image syntax with the title as
+caption; SVG diagrams are sanitised and inlined so they follow the theme; Mermaid diagrams (`.mmd`
+files or fenced blocks with an `id`) are drawn in the reader's browser by a script the kit ships
+(`clientAssets.mermaid`); an OpenAPI 3.0 or 3.1 document becomes a static API reference. Every
+media file has a slug, taken from its file name and unique per kind, which the site uses to keep
+its history. A folder's `_section.yaml` can enforce a page
 template (file name pattern, front matter fields, required headings), alone or from a shared
 preset such as `arksaw/research-note` or `arksaw/flight-test`.
 
@@ -35,7 +39,7 @@ with `npx arksaw-docs serve` in this repo.
 ## Using it in a project
 
 ```sh
-npm i -D github:Arksaw/arksaw-docs-kit#v0.4.1   # the prepare script builds it on install
+npm i -D github:Arksaw/arksaw-docs-kit#v0.5.0   # the prepare script builds it on install
 npx arksaw-docs init                             # once: arksaw.yaml, docs/, updates/, the workflow
 npx arksaw-docs skills install                   # Claude Code skills in .claude/skills/
 npx arksaw-docs check                            # file:line: severity code message
@@ -59,7 +63,9 @@ Node 24 (`.nvmrc`).
 npm ci              # installs and builds dist/ (prepare)
 npm run lint
 npm run typecheck
-npm test            # vitest: compiler, sanitiser, CLI against a fake site, built-package smoke tests
+npx playwright install chromium   # once, for the browser tests
+npm test            # vitest: compiler, sanitisers, CLI against a fake site, built-package smoke
+                    # tests, then the Mermaid script in Chromium under a strict CSP (test/browser)
 node dist/cli.cjs check   # this repo's own docs must pass with no diagnostics
 ```
 
@@ -71,12 +77,15 @@ Marionette's Python builder. It skips otherwise.
 Layout:
 
 ```
-src/index.ts          library entry: compileProject, renderHtml, contentCss, FORMAT_VERSION
-src/compiler/         manifest, front matter, Markdown and directives, media, SVG sanitiser
+src/index.ts          library entry: compileProject, renderHtml, contentCss, FORMAT_VERSION,
+                      sanitizeSvg, clientAssets
+src/compiler/         manifest, front matter, Markdown and directives, media, SVG sanitiser,
+                      OpenAPI renderer
+src/client/           browser scripts, bundled into dist/client/ (Mermaid, with Mermaid inside)
 src/schema/           _section.yaml schemas and the shared presets
 src/site/             the static preview site used by serve and build
 src/cli/              the arksaw-docs commands (templates.ts: the project docs workflow)
 skills/               the Claude Code skills `skills install` copies into projects
-test/                 tests, a fake site server, small synthetic fixtures
+test/                 tests, a fake site server, small synthetic fixtures; test/browser: Chromium
 action.yml            the shared composite action
 ```
