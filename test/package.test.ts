@@ -26,7 +26,7 @@ describe('built package', () => {
        if (!kit.contentCss.includes('.ak-content') || kit.FORMAT_VERSION !== 2) throw new Error('bad constants');
        console.log(keys);`,
     ]);
-    expect(out.trim()).toBe('FORMAT_VERSION,clientAssets,compileProject,contentCss,renderHtml,sanitizeSvg');
+    expect(out.trim()).toBe('FORMAT_VERSION,assetSlug,clientAssets,compileProject,contentCss,renderHtml,sanitizeSvg');
   });
 
   it('compiles a project through require()', async () => {

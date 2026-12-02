@@ -128,7 +128,10 @@ Every asset has a slug: the file name without its extension, with accents remove
 combining marks dropped), lower-cased, with each run of characters outside `[a-z0-9]` replaced by
 one hyphen and leading and trailing hyphens removed (`Payoff Chart.png` is `payoff-chart`,
 `Résumé.png` is `resume`). A name with letters or digits that have no `a-z`/`0-9` form
-(`日本.png`, `straße.png`) is `asset.slug.invalid`: the author renames the file. A pointer file uses the name of the file it stands for.
+(`日本.png`, `straße.png`) is `asset.slug.invalid`: the author renames the file. The library
+exports this rule as `assetSlug` (section 3): folders in its argument are ignored, it returns
+`null` where the compiler reports `asset.slug.invalid`, and an id passed to it is valid only if it
+comes back unchanged. A pointer file uses the name of the file it stands for.
 A fenced Mermaid block uses its `id`, which must already be in that form.
 
 Within one project, a slug is unique per kind. Two different source files of the same kind with
@@ -152,6 +155,8 @@ export function compileProject(root: string, options?: CompileOptions): Promise<
 export function renderHtml(html: string, resolver: Resolver): string;
 export const contentCss: string;          // CSS for article content and components
 export const FORMAT_VERSION: 2;           // of Build; the manifest's `arksaw: 1` is unchanged
+export function assetSlug(fileNameOrId: string): string | null;   // section 2, "Asset slugs"; null
+                                                       // when no slug can be made from it
 export function sanitizeSvg(source: string): string;   // the standalone, safe form of a diagram;
                                                        // throws when the source is not a usable SVG
 export const clientAssets: { mermaid: string };        // absolute path of a browser script, section 4:
@@ -311,16 +316,34 @@ The resolver is asked only about images and videos. The other three kinds are fi
   `<p class="ak-mermaid-error" role="status">` with a short message. Without scripts the reader
   sees the source.
 
-  How it is kept safe: Mermaid runs only inside a hidden `srcdoc` frame the script adds to the
-  page (`<iframe title="Mermaid renderer" aria-hidden="true">`, same origin, loading the same
-  script), in strict mode, with a policy of its own (`default-src 'none'`), label HTML limited to
-  text formatting, and its security settings locked against `%%{init}%%` directives; the host
-  page's own objects are never changed. The drawing comes back as markup and is rebuilt in the
-  host page from allowlists: drawing elements and attributes only (no links, forms, images,
-  media or other loading elements; `title` and `desc` as text), every id prefixed with the
-  drawing's own id (`ak-mermaid-<token>-<n>`), CSS kept only in rules scoped to that id and only
-  declarations that cannot load anything or move the drawing. A diagram causes no request of any
-  kind, same-origin included, with or without a content security policy.
+  How it is kept safe: Mermaid runs only inside a hidden, sandboxed `srcdoc` frame the script
+  adds to the page (`<iframe sandbox="allow-scripts" title="Mermaid renderer"
+  aria-hidden="true">`: an opaque origin that cannot reach the page, its DOM or its cookies),
+  which loads the same script, has a policy of its own (`default-src 'none'`), and exchanges
+  source and drawings with the page only over a `MessageChannel` handed over once. Mermaid runs
+  there in strict mode, its label sanitiser limited to text formatting, drawing SVG and MathML,
+  and its security settings locked against `%%{init}%%` directives; the host page's own objects
+  are never changed. The drawing comes back as markup and is rebuilt in the host page from
+  allowlists: drawing elements and attributes only (SVG, text formatting in labels, MathML
+  without `annotation-xml`, `maction` or `mglyph`; no links, forms, images, media or other
+  loading elements; `title` and `desc` as text); every id prefixed with the drawing's own id
+  (`ak-mermaid-<token>-<n>`) and every class with `akm-` (so `node` is `akm-node`), so neither
+  the host's CSS nor its scripts can act on them; `data-*` attributes only `data-look`,
+  `data-color-id`, `data-et` and `data-edge`; CSS only in rules scoped to the drawing's root,
+  only from a list of properties (paint, text, and the box of HTML labels), with no custom
+  properties and no value that holds a backslash, `var(`, `url(`, `image-set(`, `image(`,
+  `cross-fade(`, `src(`, `element(`, `paint(` or `attr(`; the root itself takes only paint and
+  text properties and `max-width`. The drawing's container has `contain: paint` and
+  `isolation: isolate` (contentCss), so nothing in it paints outside its box. Animations
+  (`@keyframes`, animated edges) are dropped: drawings are static. A diagram causes no request of
+  any kind, same-origin included, with or without a content security policy.
+
+  Supported diagram types, each checked in a browser test for its text and shapes: flowchart,
+  sequence, class, state, entity relationship, Gantt, pie, mindmap, git graph, user journey,
+  timeline, architecture (built-in icons), block, quadrant, XY chart, Sankey, requirement, C4,
+  packet, kanban, radar, treemap, Venn, Ishikawa, and KaTeX maths in labels. A diagram Mermaid
+  cannot draw (a syntax error, an unknown or plugin-only type, an image shape) fails visibly:
+  the source with a short error.
 - **OpenAPI** references are static HTML: one `h2` per tag, one `h3` per operation (method, path,
   summary), then parameters, request body, responses and schemas, with examples as code blocks.
   There is no request console. A document that does not parse or validate is an error
@@ -343,7 +366,11 @@ The resolver is asked only about images and videos. The other three kinds are fi
   focusable (`tabindex="0"`) so they scroll from the keyboard.
 
 A page or update whose HTML would exceed 10 MB is the error `page.too_large`, and its HTML is
-empty.
+empty; once a project's pages add up to 64 MB (or its OpenAPI references to 32 MB), the rest are
+`project.too_large`. Each OpenAPI file is rendered once and reused on every page that shows it.
+
+`Build.diagnostics` holds at most 100 diagnostics per file and 2,000 in all; a file with more
+gets one `diagnostics.truncated` diagnostic counting the rest, an error when any of them was.
 
 Every figure the compiler emits for an asset carries `data-ak-asset="<kind>/<slug>"`, so the host
 can link it to the item's history: the diagram figure or inline span, the Mermaid figure, the
@@ -358,8 +385,20 @@ git graph, journey, timeline, architecture, block, quadrant, XY, Sankey, with Ka
 
 - **Mermaid needs only `script-src 'self'`** (the script served from the host's origin; the
   renderer frame loads the same URL). It works under `default-src 'self'`, under
-  `default-src 'none'; script-src 'self'`, and with `frame-src 'none'` or `child-src 'none'`
-  (a `srcdoc` frame is not subject to them), with no policy violation. It needs nothing in
+  `default-src 'none'; script-src 'self'`, under the site's policy (`default-src 'self';
+  script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-elem 'self'
+  'unsafe-inline'; style-src-attr 'unsafe-inline'; img-src 'self' data:; media-src 'self';
+  font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self';
+  frame-ancestors 'none'`), and with `frame-src 'none'` or `child-src 'none'` (a `srcdoc` frame
+  is not subject to them), with no policy violation. The sandboxed frame inherits the page's
+  policy, so `script-src 'self'` still allows the script there.
+- **Response headers for the script.** The frame's origin is opaque, so it fetches the script as
+  a cross-site, no-cors request without cookies. No CORS headers are needed, but the script must
+  **not** be served with `Cross-Origin-Resource-Policy: same-origin` or `same-site` (Helmet's
+  default is `same-origin`): send none, or `cross-origin`, for this one file. A page with
+  `Cross-Origin-Embedder-Policy: require-corp` needs `cross-origin` on it. If the frame cannot
+  load the script, every Mermaid figure fails visibly after 15 seconds with a message naming
+  this header. It needs nothing in
   `style-src`, `style-src-elem`, `style-src-attr`, `img-src`, `font-src` or `connect-src`, and
   no `'unsafe-eval'` or `'unsafe-inline'`: Mermaid's CSS goes through CSSOM (constructed style
   sheets and `element.style`), which content security policies do not govern.

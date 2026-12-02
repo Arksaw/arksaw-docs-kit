@@ -32,16 +32,19 @@ export function mediaType(file: string): { kind: 'image' | 'video'; mimeType: st
 /**
  * An asset's slug (CONTRACT.md section 2): the file name without its extension, with accents
  * removed (Unicode NFKD, combining marks dropped: "Résumé" is "resume"), lower-cased, each run of
- * characters outside [a-z0-9] replaced by one hyphen, leading and trailing hyphens removed. ""
+ * characters outside [a-z0-9] replaced by one hyphen, leading and trailing hyphens removed. null
  * (asset.slug.invalid) when nothing is left, or when the name has letters or digits that have no
- * a-z or 0-9 form ("日本", "straße"), which would otherwise vanish from the slug.
+ * a-z or 0-9 form ("日本", "straße"), which would otherwise vanish from the slug. Folders in the
+ * argument are ignored. An id (a fenced Mermaid block's) is used as it is: pass it with no
+ * extension; it is valid only when it comes back unchanged.
  */
-export function assetSlug(fileName: string): string {
-  const base = path.posix.basename(fileName);
+export function assetSlug(fileNameOrId: string): string | null {
+  const base = fileNameOrId.slice(fileNameOrId.lastIndexOf('/') + 1);
   const dot = base.lastIndexOf('.');
   const stem = (dot > 0 ? base.slice(0, dot) : base).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-  if (/[^\x00-\x7f]/.test(stem.replace(/[^\p{L}\p{N}]/gu, ''))) return '';
-  return stem.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (/[^\x00-\x7f]/.test(stem.replace(/[^\p{L}\p{N}]/gu, ''))) return null;
+  const slug = stem.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return slug || null;
 }
 
 /** Assets that are text files in the bundle, which the compiler reads itself. */
@@ -215,7 +218,7 @@ export class MediaResolver {
         asset: {
           sha256: pointer.sha256,
           kind: pointer.kind,
-          slug: assetSlug(rel),
+          slug: assetSlug(rel) ?? '',
           mimeType: pointerType.mimeType,
           bytes: pointer.bytes,
           sourcePath: rel,
@@ -240,7 +243,7 @@ export class MediaResolver {
       asset: {
         sha256: await sha256File(abs),
         kind: type.kind,
-        slug: assetSlug(rel),
+        slug: assetSlug(rel) ?? '',
         mimeType: type.mimeType,
         bytes: info.size,
         sourcePath: rel,

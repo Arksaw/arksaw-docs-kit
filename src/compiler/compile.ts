@@ -23,13 +23,15 @@ import {
   type Token,
 } from './markdown';
 import { assetSlug, isDirectory, MediaResolver, textAssetType, type ResolvedAsset } from './media';
-import { renderOpenApi } from './openapi';
+import { renderOpenApi, type OpenApiProblem } from './openapi';
 import { inlineSvg } from './svg';
 import { parseYaml, splitFrontMatter } from './yaml';
 
 export const SECTION_FILE = '_section.yaml';
 /** Largest HTML a page or update may compile to. */
 export const MAX_PAGE_HTML = 10_000_000;
+/** Largest HTML all pages and updates of a project may compile to together. */
+export const MAX_PROJECT_HTML = 64_000_000;
 /** Most ::openapi references on one page. */
 export const MAX_OPENAPI_PER_PAGE = 5;
 /** Mermaid's own limit (its maxTextSize): it refuses to draw a longer source. */
@@ -166,6 +168,10 @@ class Compiler {
   private readonly duplicates = new Set<string>();
   /** Alt text and caption of figures that are not placeholders, by data-ak-u marker. */
   private readonly notes: { alt: string; caption: string; key: string; sha256: string }[] = [];
+  /** Each OpenAPI file rendered once (CONTRACT.md section 4). */
+  private readonly openApiCache = new Map<string, { html: string; problems: OpenApiProblem[]; headings: { level: 2 | 3; id: string; text: string }[] }>();
+  private openApiChars = 0;
+  private pageChars = 0;
   private sections = new Map<string, Section>();
   private rootSection!: Section;
 
@@ -234,7 +240,11 @@ class Compiler {
         if (html.length > MAX_PAGE_HTML) {
           this.diags.error('page.too_large', `the page's HTML would be ${(html.length / 1_000_000).toFixed(1)} MB; the limit is ${MAX_PAGE_HTML / 1_000_000} MB. Split the page`, src.rel, 1);
           html = '';
+        } else if (this.pageChars + html.length > MAX_PROJECT_HTML) {
+          this.diags.error('project.too_large', `the project's pages add up to more than ${MAX_PROJECT_HTML / 1_000_000} MB of HTML; this page is left empty`, src.rel, 1);
+          html = '';
         }
+        this.pageChars += html.length;
         this.readUsages(src, html);
       });
     }
@@ -817,7 +827,7 @@ class Compiler {
     const asset: ResolvedAsset = {
       sha256: result.sha256,
       kind: type.kind,
-      slug: assetSlug(rel),
+      slug: assetSlug(rel) ?? '',
       mimeType: type.mimeType,
       bytes: result.bytes,
       sourcePath: rel,
@@ -894,6 +904,7 @@ class Compiler {
    */
   private async openApiDirectives(src: Source): Promise<void> {
     let count = 0;
+    let pageChars = 0;
     for (const tok of src.tokens) {
       if (tok.type !== 'ak_directive') continue;
       const meta = tok.meta as DirectiveMeta;
@@ -924,15 +935,35 @@ class Compiler {
         continue;
       }
       const bodyLine = tok.map?.[0] ?? 0;
-      const added: HeadingInfo[] = [];
-      const rendered = renderOpenApi(result.text, (level, text, preferred) => {
-        const base = slugify(preferred || text);
-        let id = base;
-        for (let n = 1; src.ids.has(id); n++) id = `${base}-${n}`;
-        src.ids.add(id);
-        added.push({ level, id, text, line: bodyLine, generated: true });
-        return id;
-      });
+      // Each file is rendered once, with ids unique within it; a page reuses that rendering unless
+      // one of its ids is already taken on the page, when it is rendered again for that page.
+      let cached = this.openApiCache.get(rel);
+      if (!cached) {
+        const taken = new Set<string>();
+        const headings: { level: 2 | 3; id: string; text: string }[] = [];
+        const rendered = renderOpenApi(result.text, (level, text, preferred) => {
+          const base = slugify(preferred || text);
+          let id = base;
+          for (let n = 1; taken.has(id); n++) id = `${base}-${n}`;
+          taken.add(id);
+          headings.push({ level, id, text });
+          return id;
+        });
+        cached = { html: rendered.html, problems: rendered.problems, headings };
+        this.openApiCache.set(rel, cached);
+      }
+      let added: HeadingInfo[] = cached.headings.map((h) => ({ ...h, line: bodyLine, generated: true }));
+      let rendered = { html: cached.html, problems: cached.problems };
+      if (added.some((h) => src.ids.has(h.id))) {
+        added = [];
+        rendered = renderOpenApi(result.text, (level, text, preferred) => {
+          const base = slugify(preferred || text);
+          let id = base;
+          for (let n = 1; src.ids.has(id) || added.some((h) => h.id === id); n++) id = `${base}-${n}`;
+          added.push({ level, id, text, line: bodyLine, generated: true });
+          return id;
+        });
+      }
       for (const e of rendered.problems) {
         const seen = `${rel}\0${e.code}\0${e.line ?? 0}\0${e.message}`;
         if (this.duplicates.has(seen)) continue;
@@ -941,15 +972,27 @@ class Compiler {
         else this.diags.warn(e.code, `${rel}: ${e.message}`, rel, e.line);
       }
       if (rendered.problems.some((e) => e.severity === 'error')) {
-        for (const h of added) src.ids.delete(h.id);
         this.diags.error('openapi.invalid', `${rel} could not be shown; see the problems reported on it`, src.rel, line);
         continue;
       }
       const loaded = await this.textAsset(src, rel, line);
-      if (!loaded) {
-        for (const h of added) src.ids.delete(h.id);
+      if (!loaded) continue;
+      // Budgets: a page's references, and all references in the project.
+      if (pageChars + rendered.html.length > MAX_PAGE_HTML || this.openApiChars + rendered.html.length > MAX_PROJECT_HTML / 2) {
+        const project = this.openApiChars + rendered.html.length > MAX_PROJECT_HTML / 2;
+        this.diags.error(
+          project ? 'project.too_large' : 'page.too_large',
+          project
+            ? `the project's OpenAPI references add up to more than ${MAX_PROJECT_HTML / 2_000_000} MB of HTML; show each document on fewer pages`
+            : `the OpenAPI references on this page add up to more than ${MAX_PAGE_HTML / 1_000_000} MB of HTML; put each on a page of its own`,
+          src.rel,
+          line,
+        );
         continue;
       }
+      pageChars += rendered.html.length;
+      this.openApiChars += rendered.html.length;
+      for (const h of added) src.ids.add(h.id);
       const at = src.headings.findIndex((h) => h.line > bodyLine);
       src.headings.splice(at < 0 ? src.headings.length : at, 0, ...added);
       const caption = (meta.attrs.caption ?? '').trim();
