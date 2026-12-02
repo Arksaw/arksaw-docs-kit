@@ -35,6 +35,8 @@ export interface HeadingInfo {
   text: string;
   /** 0-based line in the body. */
   line: number;
+  /** Written by the compiler (an OpenAPI reference), not by the page: section schemas ignore it. */
+  generated?: boolean;
 }
 
 const LEAF = /^::([a-zA-Z][\w-]*)[ \t]*(\{.*\})?[ \t]*$/;
@@ -233,6 +235,12 @@ function createMarkdown(): MarkdownIt {
   rules.ak_container_open = (tokens, idx) => (tokens[idx]!.meta as DirectiveMeta).html ?? '';
   rules.ak_container_close = (tokens, idx) => (tokens[idx]!.meta as DirectiveMeta).htmlClose ?? '';
   rules.image = (tokens, idx) => (tokens[idx]!.meta as { html?: string } | null)?.html ?? '';
+  // A fenced block the compiler turned into something else (a Mermaid figure) carries its HTML.
+  const fence = rules.fence!;
+  rules.fence = (tokens, idx, options, env, self) => {
+    const html = (tokens[idx]!.meta as { html?: string } | null)?.html;
+    return html ?? fence(tokens, idx, options, env, self);
+  };
 
   const renderToken = md.renderer.renderToken.bind(md.renderer);
   rules.link_open = (tokens, idx, options) => {

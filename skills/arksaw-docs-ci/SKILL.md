@@ -1,6 +1,6 @@
 ---
 name: arksaw-docs-ci
-description: Set up, change or debug the GitHub Actions workflow that checks an Arksaw project's docs on pull requests and publishes them from the default branch, including one-time site registration and every publish rejection or build failure. Use when adding .github/workflows/docs.yml, when a docs publish or check fails in CI (not_registered, wrong_branch, untrusted_event, slug_mismatch, too_large, invalid_bundle, busy, compile.timeout), or to republish.
+description: Set up, change or debug the GitHub Actions workflow that checks an Arksaw project's docs on pull requests and publishes them from the default branch, including one-time site registration, generating an OpenAPI document before the check, and every publish rejection or build failure. Use when adding .github/workflows/docs.yml, when an ::openapi reference must be generated in CI, when a docs publish or check fails in CI (not_registered, wrong_branch, untrusted_event, slug_mismatch, too_large, invalid_bundle, busy, compile.timeout), or to republish.
 ---
 
 # Arksaw docs in CI
@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: Arksaw/arksaw-docs-kit@v0.4.1
+      - uses: Arksaw/arksaw-docs-kit@v0.5.0
         with:
           publish: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 ```
@@ -56,12 +56,49 @@ What it does, and why each part is there:
 
 - **Pull requests run `check` only.** They never publish, and have no path filter, so a required "Docs" check always reports (a path-filtered required check waits forever on pull requests that do not touch docs).
 - **Pushes to the default branch, and manual runs (`workflow_dispatch`) from it, publish.** The push trigger is path-filtered to the docs, so unrelated pushes do not publish.
-- **Pin the action to a tag** (`@v0.4.1` here) and keep it in step with the kit version in the project's `package.json` (`github:Arksaw/arksaw-docs-kit#v0.4.1`), so CI checks with the same rules as your laptop. Upgrade both together.
+- **Pin the action to a tag** (`@v0.5.0` here) and keep it in step with the kit version in the project's `package.json` (`github:Arksaw/arksaw-docs-kit#v0.5.0`), so CI checks with the same rules as your laptop. Upgrade both together.
 - **Permissions are per job**: `contents: read` for the checkout, `id-token: write` for the GitHub OIDC token publish sends. There are no stored secrets; do not add an Arksaw token secret.
 - **Concurrency**: one publish at a time per repository; a newer push replaces a queued older one, so an older publish can never finish last.
 - **Never publish from `pull_request_target`, `issue_comment` or `workflow_run`.** Those events run with the base repository's permissions on behalf of code or people that may not be trusted; the site rejects their tokens (`untrusted_event`).
 - **Self-hosted runners**: change `runs-on` to your runner label if you must, and never on a public repository (anyone's pull request could run code on it).
 - **Branch protection**: make the "Docs" check required on the default branch, so broken docs cannot merge.
+
+## Generating an OpenAPI document first
+
+A page with `::openapi{src="api/openapi.yaml"}` needs that file when `check` and `publish` run. Generate it from the code rather than editing it by hand. Two ways:
+
+- **Commit the generated file** (simplest). Regenerate it in the same commit as the API change, and add a CI step on pull requests that regenerates it and fails when it differs (`git diff --exit-code docs/api/openapi.yaml`), so it cannot drift.
+- **Generate it in the docs workflow**, before the kit's action, and keep it out of git (`.gitignore`). Add steps between the checkout and `Arksaw/arksaw-docs-kit`, and add the API's source folders to the push `paths`, or API changes will not republish:
+
+```yaml
+  push:
+    branches: [main]
+    paths:
+      - arksaw.yaml
+      - docs/**
+      - updates/**
+      - .github/workflows/docs.yml
+      - src/api/**              # whatever the document is generated from
+```
+
+```yaml
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run openapi -- --output docs/api/openapi.yaml   # the project's own generator
+      - uses: Arksaw/arksaw-docs-kit@v0.5.0
+        with:
+          publish: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+```
+
+Locally, run the same generator before `npx arksaw-docs check` or `serve` (a `docs:openapi` script helps), or `check` reports the file missing.
+
+Either way: write one file (bundle `$ref`s to other files into it; `check` rejects external references), OpenAPI 3.0 or 3.1 (convert Swagger 2.0), and keep the file name stable, because it is the reference's slug and history on the site. The generator must not need secrets or network services that pull requests cannot reach.
 
 ## One-time setup
 
@@ -89,7 +126,8 @@ The site accepts GitHub OIDC token subjects with or without GitHub's immutable r
 The publish step prints the site's diagnostics and exits 1; the live docs are unchanged.
 
 - **Content diagnostics** (`link.broken`, `schema.*`...): the same ones `npx arksaw-docs check` prints locally. Fix them and push.
-- **`compile.timeout` or `compile.memory`**: the site stopped a compile that ran too long or used too much memory. Look for a huge page, an enormous SVG or table, or a pathological pattern in a `_section.yaml`; split or simplify it.
+- **`compile.timeout` or `compile.memory`**: the site stopped a compile that ran too long or used too much memory. Look for a huge page, an enormous SVG or table, a very large OpenAPI document, or a pathological pattern in a `_section.yaml`; split or simplify it.
+- **`openapi.invalid`, `openapi.version`, `openapi.ref.unresolved`, `media.missing` on an OpenAPI file**: the document is not one valid OpenAPI 3 file, or the generation step did not run before the action. Run the generator and `check` locally.
 
 ## Republishing
 

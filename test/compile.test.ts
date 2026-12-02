@@ -111,7 +111,7 @@ describe('compileProject on a valid project', async () => {
   it('has no diagnostics', () => {
     expect(build.diagnostics).toEqual([]);
     expect(build.ok).toBe(true);
-    expect(build.formatVersion).toBe(1);
+    expect(build.formatVersion).toBe(2);
   });
 
   it('parses the manifest', () => {
@@ -188,14 +188,15 @@ describe('compileProject on a valid project', async () => {
 
   it('inlines diagrams and emits media placeholders', () => {
     const html = build.pages.find((p) => p.path === 'guide')!.html;
-    expect(html).toMatch(/<figure class="ak-figure ak-diagram"><svg viewBox="0 0 100 50" class="ak-svg-[0-9a-f]{10} fl-root" role="img" aria-label="A diagram">/);
+    expect(html).toMatch(/<figure class="ak-figure ak-diagram" data-ak-asset="diagram\/flow"><svg viewBox="0 0 100 50" class="ak-svg-[0-9a-f]{10} fl-root" role="img" aria-label="A diagram">/);
     expect(html).toContain('<figcaption>The flow</figcaption></figure>');
     expect(html).not.toContain('<?xml');
     expect(html).not.toMatch(/<p><figure/);
     const sha = createHash('sha256').update(PNG).digest('hex');
-    expect(html).toContain(`<arksaw-media sha256="${sha}" kind="image" alt="Photo" caption="A photo"></arksaw-media>`);
-    expect(html).toContain(`<p>Inline <arksaw-media sha256="${sha}" kind="image" alt="tiny"></arksaw-media> image.</p>`);
-    expect(html).toContain(`<arksaw-media sha256="${'ab'.repeat(32)}" kind="video" alt="" caption="A clip"></arksaw-media>`);
+    expect(html).toContain(`<arksaw-media sha256="${sha}" kind="image" slug="photo" alt="Photo" caption="A photo"></arksaw-media>`);
+    expect(html).toContain(`<p>Inline <arksaw-media sha256="${sha}" kind="image" slug="photo" alt="tiny"></arksaw-media> image.</p>`);
+    expect(html).toContain(`<arksaw-media sha256="${'ab'.repeat(32)}" kind="video" slug="clip" alt="" caption="A clip"></arksaw-media>`);
+    expect(html).not.toContain('data-ak-u');
     expect(html).toContain('<figure class="ak-gallery"><div class="ak-gallery-items">');
     expect(html).toContain('<figcaption>Two photos</figcaption></figure>');
   });
@@ -203,27 +204,39 @@ describe('compileProject on a valid project', async () => {
   it('lists assets, with pointers resolved', () => {
     expect(build.assets).toEqual([
       {
+        sha256: createHash('sha256').update(SVG).digest('hex'),
+        kind: 'diagram',
+        slug: 'flow',
+        mimeType: 'image/svg+xml',
+        bytes: Buffer.byteLength(SVG),
+        sourcePath: 'docs/diagrams/flow.svg',
+        inBundle: true,
+        usages: [{ in: 'page', path: 'guide', alt: 'A diagram', caption: 'The flow', index: 0 }],
+      },
+      {
         sha256: 'ab'.repeat(32),
         kind: 'video',
+        slug: 'clip',
         mimeType: 'video/mp4',
         bytes: 48211034,
         sourcePath: 'docs/media/clip.mp4',
         inBundle: false,
         assetId: '7c1e4b0a-0000-4000-8000-000000000000',
-        usages: [{ in: 'page', path: 'guide', alt: '', caption: 'A clip', index: 2 }],
+        usages: [{ in: 'page', path: 'guide', alt: '', caption: 'A clip', index: 3 }],
       },
       {
         sha256: createHash('sha256').update(PNG).digest('hex'),
         kind: 'image',
+        slug: 'photo',
         mimeType: 'image/png',
         bytes: PNG.length,
         sourcePath: 'docs/research/images/photo.png',
         inBundle: true,
         usages: [
-          { in: 'page', path: 'guide', alt: 'Photo', caption: 'A photo', index: 0 },
-          { in: 'page', path: 'guide', alt: 'tiny', caption: '', index: 1 },
-          { in: 'page', path: 'guide', alt: 'One', caption: 'First', index: 3 },
-          { in: 'page', path: 'guide', alt: 'Two', caption: '', index: 4 },
+          { in: 'page', path: 'guide', alt: 'Photo', caption: 'A photo', index: 1 },
+          { in: 'page', path: 'guide', alt: 'tiny', caption: '', index: 2 },
+          { in: 'page', path: 'guide', alt: 'One', caption: 'First', index: 4 },
+          { in: 'page', path: 'guide', alt: 'Two', caption: '', index: 5 },
         ],
       },
     ]);
@@ -254,7 +267,7 @@ describe('compileProject on a valid project', async () => {
       media: (ref) => (ref.kind === 'image' ? { src: `/m/${ref.sha256}.jpg`, width: 640, height: 480, sources: [{ src: '/m/a-320.jpg', width: 320 }] } : null),
     });
     expect(out).not.toContain('arksaw-media');
-    expect(out).toContain('<figure class="ak-figure ak-photo"><img class="ak-image" src="/m/');
+    expect(out).toContain('<figure class="ak-figure ak-photo" data-ak-asset="image/photo"><img class="ak-image" src="/m/');
     expect(out).toContain('srcset="/m/a-320.jpg 320w"');
     expect(out).toContain('<span class="ak-missing" role="img" aria-label="Missing video"');
     const home = renderHtml(build.pages.find((p) => p.path === '')!.html, {

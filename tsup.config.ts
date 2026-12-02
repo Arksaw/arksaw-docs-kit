@@ -13,8 +13,26 @@ export default defineConfig([
     target: 'node24',
     platform: 'node',
     sourcemap: true,
-    clean: true,
+    // Not dist/client: tests that read the browser scripts may run while the package test rebuilds.
+    clean: ['index.*', 'cli.*'],
+    // __dirname in the ESM build, for clientAssets.
+    shims: true,
     outExtension: ({ format }) => ({ js: format === 'cjs' ? '.cjs' : '.mjs' }),
+  },
+  {
+    // Browser scripts (clientAssets): one self-contained, minified file each, every dependency
+    // (a pinned Mermaid) bundled in, no dynamic chunks to fetch.
+    entry: { 'client/mermaid': 'src/client/mermaid.ts' },
+    format: ['iife'],
+    platform: 'browser',
+    target: 'es2020',
+    minify: true,
+    sourcemap: false,
+    clean: false,
+    splitting: false,
+    noExternal: [/.*/],
+    tsconfig: 'tsconfig.client.json',
+    outExtension: () => ({ js: '.js' }),
   },
   {
     // The CLI: one CommonJS file with a shebang.

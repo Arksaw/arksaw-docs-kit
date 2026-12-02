@@ -98,12 +98,24 @@ flowchart LR
 ```
 ````
 
-`id` is required on a fenced block, because the block has no file name to take a slug from.
-`alt` and `caption` are optional, as for images.
+`id` is required on a fenced block, because the block has no file name to take a slug from
+(`mermaid.id` when it is missing). `alt` and `caption` are optional, as for images. A Mermaid
+image must be alone in its paragraph (`mermaid.inline` otherwise). A fenced `mermaid` block
+without attributes is an error and stays a code block.
+
+`check` does not validate Mermaid syntax: Mermaid is ESM-only, needs a browser DOM and is several
+megabytes, so it cannot run in the compiler (which loads from CommonJS and runs in the site's
+server process) cheaply or reliably. A diagram that does not parse is reported where it is drawn:
+the reader, and the author in `arksaw-docs serve`, see its source with a short error.
 
 `::openapi` takes `src` (required) and `caption` (optional). The compiler reads only the one
 file: `$ref`s inside the document (`#/…`) are followed, references to other files or URLs are
-an error. Swagger 2.0 documents are an error that says to convert to OpenAPI 3.
+an error. Swagger 2.0 documents are an error that says to convert to OpenAPI 3. A `$ref` inside
+data (`example`, `default`, `const`, `enum`, an Example Object's `value`) is data, not a
+reference.
+
+Diagrams, Mermaid files and OpenAPI documents may be at most 5 MB (`media.too_large`); SVG
+diagrams keep their own 1 MB limit (`svg.invalid`).
 
 ### Asset slugs
 
@@ -113,8 +125,10 @@ characters outside `[a-z0-9]` replaced by one hyphen and leading and trailing hy
 A fenced Mermaid block uses its `id`, which must already be in that form.
 
 Within one project, a slug is unique per kind. Two different source files of the same kind with
-the same slug are an error (`asset.slug.duplicate`, reported on both files); so is a name that
-gives an empty slug (`asset.slug.invalid`). The same file referenced from several pages is one
+the same slug are an error (`asset.slug.duplicate`, reported on both files), even when their
+content is identical; so is a name that gives an empty slug, or a fenced block `id` that is not
+in slug form (`asset.slug.invalid`). Two files with identical content and different slugs are two
+assets with the same `sha256`. The same file referenced from several pages is one
 asset with several usages. An image and a diagram may share a slug.
 
 The slug is the item's identity over time: change the file's content and keep its name, and the
@@ -131,7 +145,8 @@ export function compileProject(root: string, options?: CompileOptions): Promise<
 export function renderHtml(html: string, resolver: Resolver): string;
 export const contentCss: string;          // CSS for article content and components
 export const FORMAT_VERSION: 2;           // of Build; the manifest's `arksaw: 1` is unchanged
-export function sanitizeSvg(source: string): string;   // the standalone, safe form of a diagram
+export function sanitizeSvg(source: string): string;   // the standalone, safe form of a diagram;
+                                                       // throws when the source is not a usable SVG
 export const clientAssets: { mermaid: string };        // absolute path of a browser script, section 4
 
 export interface CompileOptions {
@@ -238,7 +253,8 @@ resolved by `renderHtml(html, resolver)`:
 
 - Links to other pages: `<a href="page:<path>#<fragment>">`. `<path>` is a `DocPage.path`; links
   to updates use `update:<slug>`.
-- Media: `<arksaw-media sha256="…" kind="image|video" alt="…" caption="…"></arksaw-media>`.
+- Media: `<arksaw-media sha256="…" kind="image|video" slug="…" alt="…" caption="…"></arksaw-media>`.
+  `renderHtml` turns `slug` into the `data-ak-asset` attribute below.
 
 ```ts
 export interface Resolver {
@@ -263,24 +279,68 @@ handlers, no raw HTML from the source.
 
 The resolver is asked only about images and videos. The other three kinds are final in `html`:
 
-- **Diagrams** are sanitised and inlined by the compiler, as before. They are now also assets: the
-  host stores the file and publishes `sanitizeSvg(original)` as its public form, never the
-  original.
+- **Diagrams** are sanitised and inlined by the compiler, as before
+  (`<figure class="ak-figure ak-diagram">`, or `<span class="ak-diagram ak-diagram-inline">`
+  inside a paragraph). They are now also assets: the host stores the file and publishes
+  `sanitizeSvg(original)` as its public form, never the original. `sanitizeSvg` returns a
+  complete SVG document (namespace, and the original `width` and `height` when they are plain
+  lengths).
 - **Mermaid** is emitted as
-  `<figure class="ak-figure ak-mermaid"><pre class="ak-mermaid-source">…escaped source…</pre>
-  <figcaption>…</figcaption></figure>`. A page that has one lists `mermaid` in `features`. For
-  such a page the host serves `clientAssets.mermaid` from its own origin and includes it as a
-  script. The script is self-contained (it carries a pinned Mermaid), replaces each source block
-  with the drawing, runs Mermaid in its strict security mode, takes its colours from the `--ak-*`
-  properties and redraws when the theme changes. Without scripts the reader sees the source. The
-  host's content security policy must let that script run and let Mermaid style its own output.
+  `<figure class="ak-figure ak-mermaid" data-ak-asset="mermaid/<slug>" data-ak-alt="…"><pre
+  class="ak-mermaid-source">…escaped source…</pre><figcaption>…</figcaption></figure>`
+  (`data-ak-alt` and the caption only when given). A page that has one lists `mermaid` in
+  `features`. For such a page the host serves `clientAssets.mermaid` from its own origin and
+  includes it as a script (`<script src="…" defer>`; it also works when loaded late). The script
+  is self-contained (it carries Mermaid 12.3.0), hides each source block and draws the diagram
+  after it in `<div class="ak-mermaid-diagram">`, with `role="img"` and the alt text as
+  `aria-label`. It runs Mermaid in its strict security mode, takes its colours from the `--ak-*`
+  properties where the figure is, and redraws when the theme changes (`prefers-color-scheme`,
+  and `data-theme`, `class` or `style` changing on `<html>` or `<body>`). Figures added to the
+  page later (a client-side navigation) are drawn automatically; `window.arksawMermaid.run()`
+  forces a pass. On failure the source stays visible after a
+  `<p class="ak-mermaid-error" role="status">` with a short message; image shapes are refused,
+  and nothing in a drawing loads from elsewhere. Without scripts the reader sees the source. The
+  host's content security policy needs only to let that script run (below).
 - **OpenAPI** references are static HTML: one `h2` per tag, one `h3` per operation (method, path,
   summary), then parameters, request body, responses and schemas, with examples as code blocks.
   There is no request console. A document that does not parse or validate is an error
   (`openapi.invalid`, `openapi.version`, `openapi.ref.unresolved`).
 
+- **OpenAPI** markup: `<section class="ak-openapi" data-ak-asset="openapi/<slug>">`, then the
+  caption as `<p class="ak-openapi-caption">` when given, then the reference. Operations are
+  grouped under their first tag, in the order of the document's `tags` list and then of first
+  use; untagged operations go under "Operations" (or "Other operations" when there are tagged
+  ones). After them come "Webhooks" (3.1 `webhooks`) and "Schemas" (an `h2`, with an `h3` per
+  `components.schemas` entry, which references to it link to). Heading ids are made unique on the
+  page; an operation's id comes from its `operationId` (lower-cased, as heading ids are) or else
+  from its method and path. Headings from the reference are not checked against section schemas.
+  A document too large to draw in full is drawn in part, with the warning `openapi.truncated`; a
+  path that does not start with "/" is the warning `openapi.path`.
+
 Every figure the compiler emits for an asset carries `data-ak-asset="<kind>/<slug>"`, so the host
-can link it to the item's history.
+can link it to the item's history: the diagram figure or inline span, the Mermaid figure, the
+OpenAPI section, and (through `renderHtml`) the image or video figure, or the bare `<img>` or
+missing-media marker when there is no figure.
+
+### Content security policy
+
+Measured in Chromium (Playwright) with the preview's pages served under the policy as a header,
+across sixteen Mermaid diagram types (flowchart, sequence, class, state, ER, Gantt, pie, mindmap,
+git graph, journey, timeline, architecture, block, quadrant, XY, Sankey, with KaTeX maths):
+
+- **Mermaid needs only `script-src 'self'`** (the script served from the host's origin). It works
+  under `default-src 'self'`, and under `default-src 'none'; script-src 'self'`, with no policy
+  violation. It needs nothing in `style-src`, `style-src-elem`, `style-src-attr`, `img-src`,
+  `font-src` or `connect-src`, and no `'unsafe-eval'` or `'unsafe-inline'`: the script moves
+  Mermaid's `<style>` elements and style attributes into CSSOM (constructed style sheets and
+  `element.style`), which content security policies do not govern.
+- It does **not** work with Trusted Types (`require-trusted-types-for 'script'`): Mermaid assigns
+  `innerHTML`.
+- **Inlined SVG diagrams** are a different case: a diagram whose source has a `<style>` element
+  needs `style-src-elem 'unsafe-inline'` (or the hash of each block), and one with `style`
+  attributes needs `style-src-attr 'unsafe-inline'`. Their CSS is sanitised and scoped to the
+  diagram by the compiler. Without it they render unstyled.
+- `contentCss` and the OpenAPI reference need no inline styles.
 
 ### Styling
 

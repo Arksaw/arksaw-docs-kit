@@ -1,7 +1,7 @@
 // The library's public types. These follow CONTRACT.md section 3 exactly; Manifest is the parsed
 // arksaw.yaml with defaults filled in (CONTRACT.md section 2).
 
-export const FORMAT_VERSION = 1 as const;
+export const FORMAT_VERSION = 2 as const;
 
 export interface Manifest {
   arksaw: 1;
@@ -25,7 +25,7 @@ export interface CompileOptions {
 }
 
 export interface Build {
-  formatVersion: 1;
+  formatVersion: 2;
   /** True when there is no error-severity diagnostic. */
   ok: boolean;
   manifest: Manifest;
@@ -50,10 +50,14 @@ export interface DocPage {
   summary: string;
   /** Placeholder HTML (CONTRACT.md section 4). */
   html: string;
-  /** h2-h4, for the on-page contents. */
+  /** h2-h4, for the on-page contents; an OpenAPI reference adds its tags and operations. */
   headings: Heading[];
   frontMatter: Record<string, unknown>;
+  /** What the host must load for this page. */
+  features: PageFeature[];
 }
+
+export type PageFeature = 'mermaid';
 
 export interface Heading {
   level: 2 | 3 | 4;
@@ -82,20 +86,31 @@ export interface Update {
   /** Placeholder HTML. */
   html: string;
   headings: Heading[];
+  features: PageFeature[];
 }
 
+export type AssetKind = 'image' | 'video' | 'diagram' | 'mermaid' | 'openapi';
+
 export interface AssetRef {
-  /** Identity of the asset everywhere in the contract. */
+  /** Identity of this content everywhere in the contract: of the original file, or of `content` as UTF-8. */
   sha256: string;
-  kind: 'image' | 'video';
+  kind: AssetKind;
+  /** Identity of the item over time, unique per kind (CONTRACT.md section 2, "Asset slugs"). */
+  slug: string;
+  /** image/svg+xml, text/vnd.mermaid, application/yaml or application/json for the new kinds. */
   mimeType: string;
   bytes: number;
-  /** Path a page would reference, relative to the project root. */
+  /**
+   * Path a page would reference, relative to the project root; for a fenced Mermaid block, the
+   * page's own sourcePath.
+   */
   sourcePath: string;
-  /** True: the file is at sourcePath. False: pointer only. */
+  /** True: the file is at sourcePath. False: a pointer, or a fenced block (then `content` is set). */
   inBundle: boolean;
-  /** Set when inBundle is false (from the .ref file). */
+  /** Set for a pointer (from the .ref file). */
   assetId?: string;
+  /** Mermaid only: the diagram source. */
+  content?: string;
   /** Every place the asset is shown, in build order. */
   usages: AssetUsage[];
 }
@@ -108,7 +123,7 @@ export interface AssetUsage {
   in: 'page' | 'update';
   /** DocPage.path when `in` is "page", Update.slug when "update". */
   path: string;
-  /** Plain text, "" when the source gives none. */
+  /** Plain text, "" when the source gives none (always "" for openapi). */
   alt: string;
   /** Plain text, "" when the source gives none. */
   caption: string;

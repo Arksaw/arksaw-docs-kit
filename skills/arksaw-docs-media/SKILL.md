@@ -1,13 +1,32 @@
 ---
 name: arksaw-docs-media
-description: Add photos, renders, videos, galleries or SVG diagrams to an Arksaw project's docs or updates, with alt text and captions, and keep large media out of git with arksaw-docs media push. Use when a docs page needs an image, a figure, a video, a diagram that follows light and dark themes, or when check reports media, svg or bundle size problems.
+description: Add photos, screenshots, videos, galleries, SVG or Mermaid diagrams and OpenAPI references to an Arksaw project's docs or updates, with alt text and captions, and keep large media out of git with arksaw-docs media push. Use when a docs page needs an image, a figure, a video, a diagram, an API reference, or when check reports media, svg, mermaid, openapi, asset slug or bundle size problems.
 ---
 
-# Images, video and diagrams in Arksaw docs
+# Images, video, diagrams and API references in Arksaw docs
 
 The project's own AGENTS.md or CLAUDE.md wins wherever it disagrees with this skill.
 
 Before you finish, run `npx arksaw-docs check` and fix every diagnostic it prints, warnings included.
+
+## Which kind of figure
+
+| To show | Use | Why |
+|---|---|---|
+| What something looks like: a UI, a device, a result | **Screenshot or photo** (`.png`, `.jpg`) | Only pixels show the real thing. Goes stale when the UI changes, so script the capture. |
+| A structure you design: architecture, layout, a custom chart | **SVG diagram** (`.svg`) | Full control over the drawing; inlined and themed. Costs time to draw and to edit. |
+| Boxes and arrows that change with the code: a flow, a sequence, states, a timeline | **Mermaid** (`.mmd` or a fenced block) | Text, so it diffs and is edited in the same commit as the code. The layout is Mermaid's. |
+| An HTTP API | **OpenAPI** (`::openapi`) | One generated reference: every operation, parameter, body, response and schema. Never hand-write endpoint tables. |
+| Motion, a test flight | **Video** (`::video`, pushed with `media push`) | Too large for git. |
+
+## Slugs: the name is the identity
+
+Every image, video, diagram, Mermaid diagram and OpenAPI document has a **slug**, made from its file name: lower case, each run of other characters replaced by one hyphen (`Payoff Chart.png` is `payoff-chart`). A fenced Mermaid block uses its `id`. The site keeps a history of each item by slug.
+
+- Slugs must be **unique per kind** across the whole project, folders included: `a/logo.png` and `b/logo.png` are an error (`asset.slug.duplicate`, reported on both). An image and a diagram may share a slug.
+- A name with no letters or digits is an error (`asset.slug.invalid`).
+- **Changing a file and keeping its name** records a new version of the same item. **Moving** it to another folder keeps its history. **Renaming** it starts a new item with a fresh history, and the old one is shown as orphaned. Rename only when it really is a different figure.
+- Name files for what they show (`transfers-matched-pair.png`, `sync-flow.mmd`), not `screenshot-3.png` or `diagram.svg`: those collide and say nothing.
 
 ## Alt text and captions
 
@@ -66,7 +85,7 @@ A `.ref` file is a small YAML pointer (asset id, sha256, size, kind, file name).
 
 ## SVG diagrams
 
-Reference an SVG with image syntax; it is inlined into the page, not linked:
+Reference an SVG with image syntax; it is inlined into the page, not linked. Write alt text and a caption as for images:
 
 ```markdown
 ![Data flow from the radio to the PC](../diagrams/architecture.svg "Sticks go out through the radio; video and telemetry come back")
@@ -79,12 +98,53 @@ To follow light and dark themes, define colours as CSS custom properties on the 
   <style>
     .arch { --text: #1c2330; --line: #4a5463; }
     @media (prefers-color-scheme: dark) { .arch { --text: #e6eaf0; --line: #a5afbd; } }
-    .arch-label { fill: var(--text); }
+    .arch .label { fill: var(--text); }
+    .arch > .links path { stroke: var(--line); }
   </style>
 </svg>
 ```
 
+Selectors may start with the root's class or `svg` followed by a space or `>` (`.arch .label`, `svg > g`); the compiler keeps them matching after inlining. A selector that starts with the root and continues with `+` or `~` would reach outside the diagram and is not applied there. Check a diagram in `npx arksaw-docs serve` in both themes (the moon button) before committing.
+
 The sanitiser removes scripts, `foreignObject`, animation, links, external images and fonts, event handlers, any `href` or `url()` that is not `#id`, CSS that moves things (position, margins, offsets, overflow, z-index), sizing and styling on the root `<svg>` (`width`, `height`, `style`, `transform`), selectors starting with a combinator, and CSS functions outside a short allowlist. `check` names what it removed (`svg.sanitized`); a diagram drawn as plain shapes, text and markers loses nothing. Keep the `viewBox`; CSS sizes the diagram.
+
+## Mermaid diagrams
+
+For flows, sequences, state machines, entity relations, timelines and Gantt charts that are easier to keep as text. Put the source in a `.mmd` file and reference it like an image:
+
+```markdown
+![A sync, from the bank's webhook to the stored transactions](diagrams/sync-flow.mmd "One sync, start to finish")
+```
+
+or write it in the page, as a fenced block whose `id` is its slug (required: lower-case letters, digits and hyphens, unique among the project's Mermaid diagrams):
+
+````markdown
+```mermaid {id="sync-flow" alt="How a sync runs" caption="One sync, start to finish"}
+flowchart LR
+  bank --> api --> store
+```
+````
+
+- Use a `.mmd` file when the diagram is shown on more than one page or is long; a fenced block when it belongs to one page.
+- A Mermaid figure goes in its own paragraph; inside a sentence it is an error (`mermaid.inline`).
+- The site draws it in the reader's browser, with the page's light or dark colours: do not set colours, themes or `%%{init}%%` in the source. Without scripts the reader sees the source, so keep node names readable.
+- Mermaid runs in strict mode: no `click` links or callbacks, no HTML in labels, and no image shapes (`img@{...}`; use a screenshot or an SVG instead).
+- `check` does not validate Mermaid syntax. Look at every diagram in `npx arksaw-docs serve`: a diagram that does not parse shows its source and an error there and on the site.
+
+## OpenAPI references
+
+Generate the API's OpenAPI 3.0 or 3.1 document (YAML or JSON) and show it on a page of its own:
+
+```markdown
+# API reference
+
+::openapi{src="api/openapi.yaml" caption="The sync API, generated from the server"}
+```
+
+- The page gets one `##` section per tag and one `###` per operation; links like `[create a flight](api.md#createflight)` use the `operationId`, lower-cased. Do not repeat endpoint details elsewhere; link to them.
+- One file: `$ref`s must point inside the document (`#/components/...`). Bundle a split specification into one file first (`redocly bundle`, `swagger-cli bundle`). External references are `openapi.ref.unresolved`; Swagger 2.0 is `openapi.version` (convert it to OpenAPI 3).
+- Generate it, do not hand-edit it: commit the generated file, or generate it in CI before `check` (see the `arksaw-docs-ci` skill). Keep its name stable (`openapi.yaml`): the name is its slug and its history.
+- Descriptions in the document are Markdown with raw HTML off, as in pages.
 
 ## Reference
 

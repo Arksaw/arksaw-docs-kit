@@ -1,0 +1,561 @@
+# A made-up API written for the kit's tests: a flight-test logbook service. It exercises most of
+# what the OpenAPI renderer draws: tags, path and operation parameters, request bodies, several
+# responses with headers, nested schemas, allOf/oneOf/anyOf, enums, required markers, examples,
+# local $refs of every kind, OpenAPI 3.1 type arrays, and a webhook.
+openapi: 3.1.0
+info:
+  title: Flight Logbook API
+  version: 2.4.0
+  summary: Records test flights, vehicles and telemetry.
+  description: |
+    The logbook keeps one **flight** per take-off, grouped by **vehicle**.
+
+    - Times are UTC, ISO 8601.
+    - Lists are paginated with `cursor` and `limit`.
+
+    See [the field guide](https://example.com/field-guide) for procedures.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: https://logbook.example.com/v2
+    description: Production
+  - url: https://staging.logbook.example.com/v2
+    description: Staging
+security:
+  - bearer: []
+tags:
+  - name: Flights
+    description: Take-offs, landings and what happened in between.
+  - name: Vehicles
+    description: The airframes flights are flown with.
+  - name: Telemetry
+    description: Sampled sensor data attached to a flight.
+paths:
+  /flights:
+    get:
+      tags: [Flights]
+      operationId: listFlights
+      summary: List flights
+      description: Newest first. Filter by vehicle or outcome.
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: vehicle
+          in: query
+          description: Only flights of this vehicle.
+          schema:
+            $ref: '#/components/schemas/VehicleId'
+        - name: outcome
+          in: query
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/Outcome'
+          style: form
+          explode: false
+        - name: since
+          in: query
+          schema:
+            type: string
+            format: date-time
+          example: '2026-11-01T00:00:00Z'
+      responses:
+        '200':
+          description: A page of flights.
+          headers:
+            X-Rate-Limit-Remaining:
+              description: Requests left in this window.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlightPage'
+              examples:
+                two:
+                  $ref: '#/components/examples/TwoFlights'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Flights]
+      operationId: createFlight
+      summary: Log a flight
+      requestBody:
+        required: true
+        description: The flight as flown. `id` and `createdAt` are set by the server.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewFlight'
+            example:
+              vehicle: vh-42
+              pilot: Ana
+              startedAt: '2026-11-30T09:12:00Z'
+              durationSeconds: 312
+              outcome: landed
+              notes: Gusty, 6 m/s from the west.
+      responses:
+        '201':
+          description: Logged.
+          headers:
+            Location:
+              description: URL of the new flight.
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Flight'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: A flight with the same vehicle and start time exists.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /flights/{flightId}:
+    parameters:
+      - $ref: '#/components/parameters/FlightId'
+    get:
+      tags: [Flights]
+      operationId: getFlight
+      summary: Get a flight
+      responses:
+        '200':
+          description: The flight.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Flight'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Flights]
+      operationId: updateFlight
+      summary: Correct a flight
+      description: Only the fields sent change.
+      requestBody:
+        $ref: '#/components/requestBodies/FlightPatch'
+      responses:
+        '200':
+          description: The corrected flight.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Flight'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Flights]
+      operationId: deleteFlight
+      summary: Delete a flight
+      deprecated: true
+      description: Deprecated. Archive flights instead; deleted flights cannot be restored.
+      responses:
+        '204':
+          description: Deleted.
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /flights/{flightId}/telemetry:
+    parameters:
+      - $ref: '#/components/parameters/FlightId'
+    get:
+      tags: [Telemetry]
+      operationId: getTelemetry
+      summary: Download telemetry
+      parameters:
+        - name: channels
+          in: query
+          required: true
+          description: Comma-separated channel names.
+          schema:
+            type: string
+            pattern: '^[a-z_]+(,[a-z_]+)*$'
+            maxLength: 512
+        - name: Accept
+          in: header
+          schema:
+            type: string
+            enum: [application/json, text/csv]
+            default: application/json
+      responses:
+        '200':
+          description: Samples, in time order.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100000
+                items:
+                  $ref: '#/components/schemas/Sample'
+            text/csv:
+              schema:
+                type: string
+              example: |
+                t,altitude_m,battery_v
+                0.00,0.0,16.8
+                0.10,0.4,16.7
+    put:
+      tags: [Telemetry]
+      operationId: uploadTelemetry
+      summary: Upload telemetry
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              contentEncoding: binary
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: A .bin or .csv log.
+                format:
+                  type: string
+                  enum: [bin, csv]
+      responses:
+        '202':
+          description: Accepted; processing continues in the background.
+  /vehicles:
+    get:
+      tags: [Vehicles]
+      operationId: listVehicles
+      summary: List vehicles
+      security: []
+      responses:
+        '200':
+          description: Every vehicle.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Vehicle'
+  /vehicles/{vehicleId}:
+    get:
+      tags: [Vehicles]
+      operationId: getVehicle
+      summary: Get a vehicle
+      parameters:
+        - name: vehicleId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/VehicleId'
+      responses:
+        '200':
+          description: The vehicle.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /health:
+    get:
+      operationId: health
+      summary: Health check
+      security: []
+      responses:
+        '200':
+          description: The service is up.
+          content:
+            text/plain:
+              schema:
+                type: string
+                const: ok
+webhooks:
+  flightLogged:
+    post:
+      summary: A flight was logged
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Flight'
+      responses:
+        '200':
+          description: Return 200 to acknowledge.
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: A token from the login service.
+    apiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+  parameters:
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque cursor from the previous page's `next`.
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    FlightId:
+      name: flightId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  requestBodies:
+    FlightPatch:
+      required: true
+      content:
+        application/merge-patch+json:
+          schema:
+            type: object
+            minProperties: 1
+            properties:
+              notes:
+                type: [string, 'null']
+                maxLength: 4000
+              outcome:
+                $ref: '#/components/schemas/Outcome'
+  responses:
+    BadRequest:
+      description: The request is malformed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: |
+        Missing or expired token.
+        Log in again.
+    NotFound:
+      description: No such resource.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  examples:
+    TwoFlights:
+      summary: Two flights
+      value:
+        items:
+          - id: 3b0c1f6e-8a51-4f7c-9a39-0d1e2f3a4b5c
+            vehicle: vh-42
+            startedAt: '2026-11-30T09:12:00Z'
+            durationSeconds: 312
+            outcome: landed
+          - id: 9f8e7d6c-5b4a-4321-8fed-cba987654321
+            vehicle: vh-42
+            startedAt: '2026-11-29T16:40:00Z'
+            durationSeconds: 45
+            outcome: crashed
+        next: null
+  schemas:
+    VehicleId:
+      type: string
+      pattern: '^vh-[0-9]+$'
+      example: vh-42
+    Outcome:
+      type: string
+      description: How the flight ended.
+      enum: [landed, crashed, aborted, lost]
+    NewFlight:
+      type: object
+      required: [vehicle, startedAt, outcome]
+      properties:
+        vehicle:
+          $ref: '#/components/schemas/VehicleId'
+        pilot:
+          type: string
+          maxLength: 80
+        startedAt:
+          type: string
+          format: date-time
+        durationSeconds:
+          type: integer
+          minimum: 0
+        outcome:
+          $ref: '#/components/schemas/Outcome'
+        notes:
+          type: string
+          description: Free text. **Markdown** is allowed.
+        conditions:
+          $ref: '#/components/schemas/Conditions'
+    Flight:
+      allOf:
+        - $ref: '#/components/schemas/NewFlight'
+        - type: object
+          required: [id, createdAt]
+          properties:
+            id:
+              type: string
+              format: uuid
+              readOnly: true
+            createdAt:
+              type: string
+              format: date-time
+              readOnly: true
+            payload:
+              $ref: '#/components/schemas/Payload'
+    FlightPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Flight'
+        next:
+          type: [string, 'null']
+          description: Cursor of the next page, or null on the last page.
+    Conditions:
+      type: object
+      properties:
+        windSpeed:
+          type: number
+          description: Metres per second.
+          minimum: 0
+        windFrom:
+          type: integer
+          minimum: 0
+          maximum: 359
+        temperature:
+          type: number
+        precipitation:
+          type: string
+          enum: [none, drizzle, rain, snow]
+          default: none
+        gusts:
+          type: object
+          properties:
+            peak:
+              type: number
+            at:
+              type: string
+              format: date-time
+    Payload:
+      description: What the vehicle carried.
+      oneOf:
+        - type: object
+          title: Camera
+          required: [kind, model]
+          properties:
+            kind:
+              const: camera
+            model:
+              type: string
+            resolution:
+              type: string
+              enum: [1080p, 4k]
+        - type: object
+          title: Sensor
+          required: [kind, channels]
+          properties:
+            kind:
+              const: sensor
+            channels:
+              type: array
+              minItems: 1
+              uniqueItems: true
+              items:
+                type: string
+        - type: 'null'
+      discriminator:
+        propertyName: kind
+    Vehicle:
+      type: object
+      required: [id, name, frame]
+      properties:
+        id:
+          $ref: '#/components/schemas/VehicleId'
+        name:
+          type: string
+        frame:
+          type: string
+          enum: [quad, hex, fixed-wing]
+        motors:
+          type: array
+          items:
+            type: object
+            properties:
+              position:
+                type: integer
+              kv:
+                type: integer
+        tags:
+          type: array
+          items:
+            type: string
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+        firmware:
+          anyOf:
+            - type: string
+              description: A release version.
+            - type: object
+              description: A development build.
+              properties:
+                commit:
+                  type: string
+                dirty:
+                  type: boolean
+    Sample:
+      type: object
+      required: [t]
+      properties:
+        t:
+          type: number
+          description: Seconds since take-off.
+        values:
+          type: object
+          additionalProperties:
+            type: number
+      example:
+        t: 0.1
+        values:
+          altitude_m: 0.4
+          battery_v: 16.7
+    Problem:
+      type: object
+      description: An RFC 9457 problem document.
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              message:
+                type: string

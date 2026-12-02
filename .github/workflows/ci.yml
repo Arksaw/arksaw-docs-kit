@@ -21,6 +21,8 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
+      # Chromium for the browser tests of the Mermaid script (test/browser).
+      - run: npx playwright install --with-deps chromium
       - run: npm test
       - name: Check this repo's own docs
         run: node dist/cli.cjs check

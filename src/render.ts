@@ -24,8 +24,8 @@ function dims(m: ResolvedMedia): string {
   return attr('width', m.width && m.width > 0 ? Math.round(m.width) : undefined) + attr('height', m.height && m.height > 0 ? Math.round(m.height) : undefined);
 }
 
-function figure(cls: string, inner: string, caption: string): string {
-  return `<figure class="ak-figure ${cls}">${inner}${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ''}</figure>`;
+function figure(cls: string, inner: string, caption: string, asset: string): string {
+  return `<figure class="ak-figure ${cls}"${asset}>${inner}${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ''}</figure>`;
 }
 
 function renderMedia(attrs: Record<string, string>, resolver: Resolver): string {
@@ -34,11 +34,14 @@ function renderMedia(attrs: Record<string, string>, resolver: Resolver): string 
   const alt = attrs.alt ?? '';
   const caption = attrs.caption ?? '';
   const resolved = resolver.media({ sha256, kind });
+  // Links the figure to the item's history (CONTRACT.md section 4).
+  const asset = attrs.slug ? ` data-ak-asset="${escapeHtml(`${kind}/${attrs.slug}`)}"` : '';
 
   if (!resolved) {
     const label = `Missing ${kind}${alt ? `: ${alt}` : ''}`;
-    const marker = `<span class="ak-missing" role="img" aria-label="${escapeHtml(label)}" data-sha256="${escapeHtml(sha256)}">${escapeHtml(label)}</span>`;
-    return kind === 'video' || caption ? figure(kind === 'video' ? 'ak-video' : 'ak-photo', marker, caption) : marker;
+    const wrapped = kind === 'video' || caption;
+    const marker = `<span class="ak-missing" role="img" aria-label="${escapeHtml(label)}" data-sha256="${escapeHtml(sha256)}"${wrapped ? '' : asset}>${escapeHtml(label)}</span>`;
+    return wrapped ? figure(kind === 'video' ? 'ak-video' : 'ak-photo', marker, caption, asset) : marker;
   }
 
   if (kind === 'video') {
@@ -49,7 +52,7 @@ function renderMedia(attrs: Record<string, string>, resolver: Resolver): string 
       dims(resolved) +
       attr('aria-label', alt) +
       `></video>`;
-    return figure('ak-video', video, caption);
+    return figure('ak-video', video, caption, asset);
   }
 
   const sources = (resolved.sources ?? []).filter((s) => s.src && s.width > 0);
@@ -61,8 +64,8 @@ function renderMedia(attrs: Record<string, string>, resolver: Resolver): string 
     dims(resolved) +
     attr('srcset', srcset) +
     (srcset ? ' sizes="(max-width: 48rem) 100vw, 48rem"' : '') +
-    ` loading="lazy" decoding="async">`;
-  return caption ? figure('ak-photo', img, caption) : img;
+    ` loading="lazy" decoding="async"${caption ? '' : asset}>`;
+  return caption ? figure('ak-photo', img, caption, asset) : img;
 }
 
 /**

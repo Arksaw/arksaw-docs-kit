@@ -181,6 +181,8 @@ export interface PageShell {
   pager: string;
   toc: string;
   liveReload: boolean;
+  /** Extra scripts the page needs (relative URLs), such as the Mermaid script. */
+  scripts?: string[];
 }
 
 export function pageShell(p: PageShell): string {
@@ -213,7 +215,7 @@ ${p.pager}
 ${p.toc}
 </div>
 <script src="${p.assetsHref}site.js"></script>
-${p.liveReload ? `<script>${liveReloadJs}</script>` : ''}
+${(p.scripts ?? []).map((src) => `<script src="${src.replace(/[&"<>]/g, '')}" defer></script>\n`).join('')}${p.liveReload ? `<script>${liveReloadJs}</script>` : ''}
 </body>
 </html>
 `;

@@ -23,10 +23,10 @@ describe('built package', () => {
       `const kit = require('@arksaw/docs-kit');
        const keys = Object.keys(kit).sort().join(',');
        if (typeof kit.compileProject !== 'function' || typeof kit.renderHtml !== 'function') throw new Error('missing exports');
-       if (!kit.contentCss.includes('.ak-content') || kit.FORMAT_VERSION !== 1) throw new Error('bad constants');
+       if (!kit.contentCss.includes('.ak-content') || kit.FORMAT_VERSION !== 2) throw new Error('bad constants');
        console.log(keys);`,
     ]);
-    expect(out.trim()).toBe('FORMAT_VERSION,compileProject,contentCss,renderHtml');
+    expect(out.trim()).toBe('FORMAT_VERSION,clientAssets,compileProject,contentCss,renderHtml,sanitizeSvg');
   });
 
   it('compiles a project through require()', async () => {
@@ -57,11 +57,19 @@ describe('built package', () => {
 
   it('loads with import', () => {
     const out = node(['--input-type=module', '-e', `import { compileProject, FORMAT_VERSION } from '@arksaw/docs-kit'; console.log(typeof compileProject, FORMAT_VERSION);`]);
-    expect(out.trim()).toBe('function 1');
+    expect(out.trim()).toBe('function 2');
+  });
+
+  it('points clientAssets at the built Mermaid script from both formats', () => {
+    const cjs = node(['-e', `const k = require('@arksaw/docs-kit'); console.log(k.clientAssets.mermaid)`]).trim();
+    const esm = node(['--input-type=module', '-e', `import { clientAssets } from '@arksaw/docs-kit'; console.log(clientAssets.mermaid)`]).trim();
+    expect(cjs).toBe(path.join(repo, 'dist/client/mermaid.js'));
+    expect(esm).toBe(cjs);
+    expect(existsSync(cjs)).toBe(true);
   });
 
   it('ships type declarations for both formats', () => {
-    for (const f of ['dist/index.d.ts', 'dist/index.d.mts', 'dist/index.cjs', 'dist/index.mjs', 'dist/cli.cjs']) {
+    for (const f of ['dist/index.d.ts', 'dist/index.d.mts', 'dist/index.cjs', 'dist/index.mjs', 'dist/cli.cjs', 'dist/client/mermaid.js']) {
       expect(existsSync(path.join(repo, f))).toBe(true);
     }
   });
@@ -72,7 +80,7 @@ describe('built package', () => {
     for (const name of ['ci', 'media', 'read', 'review', 'setup', 'update', 'write']) {
       expect(files).toContain(`skills/arksaw-docs-${name}/SKILL.md`);
     }
-    expect(files).toEqual(expect.arrayContaining(['action.yml', 'dist/cli.cjs', 'dist/index.cjs', 'dist/client.cjs', 'dist/client.mjs', 'dist/client.d.ts', 'package.json']));
+    expect(files).toEqual(expect.arrayContaining(['action.yml', 'dist/cli.cjs', 'dist/index.cjs', 'dist/client/mermaid.js', 'dist/client.cjs', 'dist/client.mjs', 'dist/client.d.ts', 'package.json']));
     expect(files.some((f) => f.startsWith('src/') || f.startsWith('test/'))).toBe(false);
   });
 
