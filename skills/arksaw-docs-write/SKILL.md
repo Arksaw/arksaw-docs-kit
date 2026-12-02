@@ -53,6 +53,18 @@ nav_order: 3
 - **No raw HTML:** it shows as text. Use the directives instead (`::toc`, `::video{...}`, `:::gallery`).
 - **Images and video:** see the `arksaw-docs-media` skill.
 
+## Everything here is public
+
+A published page can be read by anyone, even when the repository is private. Write as if for a stranger:
+
+- **No secrets:** passwords, tokens, keys, connection strings, or values copied from `.env` and secret stores. Name a setting (`DATABASE_URL`); never show its value.
+- **No internal infrastructure:** private IP addresses, internal hostnames, cluster, node and registry names, or the layout of private networks. Say "the registry" or "the cluster"; use `example.com` and `192.0.2.x` in examples.
+- **No private sources:** do not name, quote or link private repositories, internal wikis, tickets or chat, or describe what is in them. A reader cannot follow the link, and the name alone tells them something they should not know.
+- **No real people or customers:** no personal emails, names, account numbers or real customer and financial data. Use made-up examples.
+- **Check pasted output.** Command output, logs, config files and stack traces often carry hostnames, paths with usernames, and tokens. Read every pasted block and replace anything internal before committing.
+
+If a page cannot make its point without one of these, it does not belong in the published docs; keep it in the repository outside the docs folder.
+
 ## Tell it visually
 
 A page that explains how something works, or how to use it, pairs its text with something to look at. Choose by what is being explained:
