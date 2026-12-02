@@ -251,11 +251,16 @@ The CLI stores the token in `~/.config/arksaw/credentials.json`, mode 0600, keye
 - `POST /api/v1/publish`, body: the bundle, `Content-Type: application/gzip`. Headers:
   `X-Arksaw-Commit` (full sha, required), `X-Arksaw-Ref` (optional, informational for CLI tokens).
   → `202 { buildId, statusUrl }`. The manifest slug must equal the registered project's slug.
-  Errors: `401 unauthenticated`, `403 not_registered | wrong_branch | slug_mismatch`,
-  `413 too_large`, `422 invalid_bundle`.
+  Errors: `401 unauthenticated`, `403 not_registered | wrong_branch | slug_mismatch |
+  untrusted_event`, `413 too_large`, `422 invalid_bundle`, `503 busy` (retry later).
+  A GitHub token must come from a `push` or `workflow_dispatch` run, and its `sub` must be the
+  branch subject, `repo:<owner>/<name>:ref:refs/heads/<branch>`, with or without GitHub's
+  immutable ids (`repo:<owner>@<id>/<name>@<id>:ref:…`).
 - `GET /api/v1/builds/:buildId` (same token) → `200 { buildId, status, commit, diagnostics,
   url }`, with `status` one of `queued`, `compiling`, `processing_media`, `live`, `failed`,
-  `diagnostics` a `Diagnostic[]`, and `url` the project docs URL once live.
+  `diagnostics` a `Diagnostic[]`, and `url` the project docs URL once live. Besides the compiler's own
+  diagnostics, a failed build may carry `compile.timeout`, `compile.memory` or
+  `compiler.unavailable`.
 
 `arksaw-docs publish` polls the status URL until `live` or `failed` and exits non-zero on failure,
 printing the diagnostics.

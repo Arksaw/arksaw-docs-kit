@@ -2,8 +2,8 @@
 
 The shared documentation toolkit for Arksaw projects. One compiler, used three ways:
 
-- **As a CLI** (`arksaw-docs`) in each project repo: check, preview, scaffold, migrate and publish
-  docs, and upload large media.
+- **As a CLI** (`arksaw-docs`) in each project repo: start docs (`init`), check, preview, scaffold,
+  migrate and publish docs, upload large media, and install Claude Code skills (`skills`).
 - **As a shared GitHub action** (`action.yml`) that checks docs on every push and pull request and
   publishes them from the default branch with the job's GitHub OIDC token.
 - **As a library** (`@arksaw/docs-kit`) that [arksaw-site](https://github.com/Arksaw/arksaw-site)
@@ -35,7 +35,9 @@ with `npx arksaw-docs serve` in this repo.
 ## Using it in a project
 
 ```sh
-npm i -D github:Arksaw/arksaw-docs-kit#v0.2.0   # the prepare script builds it on install
+npm i -D github:Arksaw/arksaw-docs-kit#v0.3.0   # the prepare script builds it on install
+npx arksaw-docs init                             # once: arksaw.yaml, docs/, updates/, the workflow
+npx arksaw-docs skills install                   # Claude Code skills in .claude/skills/
 npx arksaw-docs check                            # file:line: severity code message
 npx arksaw-docs serve                            # live preview
 npx arksaw-docs new research "Battery sag under load"
@@ -43,7 +45,9 @@ npx arksaw-docs migrate                          # once, for docs written for th
 npx arksaw-docs login && npx arksaw-docs publish # from a laptop; CI uses the action instead
 ```
 
-GitHub Actions setup, including the permissions the calling job needs and the repository setting
+The docs workflow a project uses is written by `init` and shown in
+[`docs/github-action.md`](docs/github-action.md). The six shipped skills and how installed copies
+are tracked are described in [`docs/skills.md`](docs/skills.md). GitHub Actions setup, including the permissions the calling job needs and the repository setting
 that lets other Arksaw repositories use this private action, is in
 [`docs/github-action.md`](docs/github-action.md).
 
@@ -71,7 +75,8 @@ src/index.ts          library entry: compileProject, renderHtml, contentCss, FOR
 src/compiler/         manifest, front matter, Markdown and directives, media, SVG sanitiser
 src/schema/           _section.yaml schemas and the shared presets
 src/site/             the static preview site used by serve and build
-src/cli/              the arksaw-docs commands
+src/cli/              the arksaw-docs commands (templates.ts: the project docs workflow)
+skills/               the Claude Code skills `skills install` copies into projects
 test/                 tests, a fake site server, small synthetic fixtures
 action.yml            the shared composite action
 ```

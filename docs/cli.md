@@ -17,6 +17,38 @@ arksaw-docs [--dir <path>] [--site <url>] <command>
 
 Exit codes: `0` success, `1` failure (errors found, or the command failed), `2` a usage mistake.
 
+## init
+
+```sh
+arksaw-docs init [--slug <slug>] [--name <name>] [--description <text>] [--started <date>] [--section guides] [--branch <branch>]
+```
+
+Starts docs in a project that has none. It writes:
+
+- `arksaw.yaml`, with the slug and name taken from the folder name, a one-line description and today's date unless the options say otherwise;
+- `docs/index.md`, and a starter section `docs/<section>/` with `_section.yaml`, an `index.md` holding `::toc`, and a first page;
+- `updates/` (with an empty `.gitkeep` so git keeps it);
+- `.github/workflows/docs.yml`, the [docs workflow](github-action.md#using-it) pinned to this kit's version, publishing from `--branch` (default: the remote's default branch, else `main`);
+- `/_site/` in `.gitignore`, appended if it is not there.
+
+It refuses to overwrite anything: if any of these files exists, or `docs/` is not empty, it writes nothing. The result passes `check` with no diagnostics. It does not install the skills; it prints the command.
+
+## skills
+
+```sh
+arksaw-docs skills install [--force]
+arksaw-docs skills list
+arksaw-docs skills remove [--force]
+```
+
+Manage the kit's [Claude Code skills](skills.md) in the project, at `.claude/skills/arksaw-docs-<name>/SKILL.md`. The project is the folder holding `arksaw.yaml` (or `--dir`), or the current folder when there is none yet.
+
+- `install` creates or updates every skill and prints what was created, updated, unchanged or skipped. A skill edited by hand since it was installed is not overwritten: `install` shows how it differs from the kit's version and exits 1; `--force` replaces it. Running it again changes nothing.
+- `list` shows each skill, its state (not installed, current, outdated, modified locally, or not from the kit) and its purpose.
+- `remove` deletes the kit's skills, keeping hand-edited ones unless `--force`. It never touches a file the kit did not install.
+
+`check` prints a `notice:` line on standard error when installed skills are older than the kit, naming the command to update them. It is not a diagnostic and does not change the exit code.
+
 ## check
 
 ```sh

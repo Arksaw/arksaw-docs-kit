@@ -66,6 +66,23 @@ describe('built package', () => {
     }
   });
 
+  it('packs the skills into the published package', () => {
+    const out = execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: repo, encoding: 'utf8' });
+    const files = (JSON.parse(out) as { files: { path: string }[] }[])[0]!.files.map((f) => f.path).sort();
+    for (const name of ['ci', 'media', 'review', 'setup', 'update', 'write']) {
+      expect(files).toContain(`skills/arksaw-docs-${name}/SKILL.md`);
+    }
+    expect(files).toEqual(expect.arrayContaining(['action.yml', 'dist/cli.cjs', 'dist/index.cjs', 'package.json']));
+    expect(files.some((f) => f.startsWith('src/') || f.startsWith('test/'))).toBe(false);
+  });
+
+  it('the built CLI finds the shipped skills', async () => {
+    const root = await makeProject({ 'arksaw.yaml': MANIFEST, 'docs/index.md': '# Home\n' });
+    node([path.join(repo, 'dist/cli.cjs'), 'skills', 'install'], root);
+    expect(existsSync(path.join(root, '.claude/skills/arksaw-docs-write/SKILL.md'))).toBe(true);
+    expect(node([path.join(repo, 'dist/cli.cjs'), 'skills', 'list'], root)).toMatch(/arksaw-docs-write\s+current/);
+  });
+
   it('runs the bin', async () => {
     const root = await makeProject({ 'arksaw.yaml': MANIFEST, 'docs/index.md': '# Home\n' });
     expect(node([path.join(repo, 'dist/cli.cjs'), '--version']).trim()).toMatch(/^\d+\.\d+\.\d+/);

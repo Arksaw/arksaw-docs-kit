@@ -1,0 +1,100 @@
+---
+name: arksaw-docs-ci
+description: Set up, change or debug the GitHub Actions workflow that checks an Arksaw project's docs on pull requests and publishes them from the default branch, including one-time site registration and every publish rejection or build failure. Use when adding .github/workflows/docs.yml, when a docs publish or check fails in CI (not_registered, wrong_branch, untrusted_event, slug_mismatch, too_large, invalid_bundle, busy, compile.timeout), or to republish.
+---
+
+# Arksaw docs in CI
+
+The project's own AGENTS.md or CLAUDE.md wins wherever it disagrees with this skill.
+
+Before you finish, run `npx arksaw-docs check` and fix every diagnostic it prints, warnings included.
+
+## The workflow
+
+`.github/workflows/docs.yml`, exactly as `npx arksaw-docs init` writes it. Change only the branch name if the default branch is not `main`:
+
+```yaml
+name: Docs
+
+on:
+  # Pull requests: check only. No path filter here, so a required "Docs" check always reports.
+  pull_request:
+  # Pushes to the default branch: check, then publish.
+  push:
+    branches: [main]
+    paths:
+      - arksaw.yaml
+      - docs/**
+      - updates/**
+      - .github/workflows/docs.yml
+  # Manual runs: republish (from the default branch) or check (from any other branch).
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    # One publish at a time per repository, and a newer push replaces a queued older one, so an
+    # older publish can never finish last. Pull request checks cancel their own superseded runs.
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('arksaw-docs-check-{0}', github.ref) || 'arksaw-docs-publish' }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Arksaw/arksaw-docs-kit@v0.3.0
+        with:
+          publish: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+```
+
+What it does, and why each part is there:
+
+- **Pull requests run `check` only.** They never publish, and have no path filter, so a required "Docs" check always reports (a path-filtered required check waits forever on pull requests that do not touch docs).
+- **Pushes to the default branch, and manual runs (`workflow_dispatch`) from it, publish.** The push trigger is path-filtered to the docs, so unrelated pushes do not publish.
+- **Pin the action to a tag** (`@v0.3.0` here) and keep it in step with the kit version in the project's `package.json` (`github:Arksaw/arksaw-docs-kit#v0.3.0`), so CI checks with the same rules as your laptop. Upgrade both together.
+- **Permissions are per job**: `contents: read` for the checkout, `id-token: write` for the GitHub OIDC token publish sends. There are no stored secrets; do not add an Arksaw token secret.
+- **Concurrency**: one publish at a time per repository; a newer push replaces a queued older one, so an older publish can never finish last.
+- **Never publish from `pull_request_target`, `issue_comment` or `workflow_run`.** Those events run with the base repository's permissions on behalf of code or people that may not be trusted; the site rejects their tokens (`untrusted_event`).
+- **Self-hosted runners**: change `runs-on` to your runner label if you must, and never on a public repository (anyone's pull request could run code on it).
+- **Branch protection**: make the "Docs" check required on the default branch, so broken docs cannot merge.
+
+## One-time setup
+
+1. **Register the project on the site** (an Arksaw admin does this): the repository `owner/name`, the branch that publishes, and the project slug, which must equal `project.slug` in `arksaw.yaml`.
+2. **The project repository must allow GitHub-authored actions** (Settings, Actions, General: allow actions created by GitHub, for `actions/checkout`), and actions from the Arksaw organisation.
+3. **The kit repository must be shared with the organisation**: in `Arksaw/arksaw-docs-kit`, Settings, Actions, General, Access: "Accessible from repositories in the 'Arksaw' organization". Without it the workflow fails at "Set up job" with "repository not found".
+
+The site accepts GitHub OIDC token subjects with or without GitHub's immutable repository and owner ids, so either repository setting works.
+
+## When a publish is rejected
+
+| Error | Meaning | Fix |
+| --- | --- | --- |
+| `not_registered` | No site registration for this repository. | Ask an admin to register it (setup step 1). |
+| `wrong_branch` | The run's ref is not the registered branch. | Publish from that branch, or change the registration. |
+| `untrusted_event` | The run came from an event the site never trusts. | Publish only from `push` and `workflow_dispatch`. |
+| `slug_mismatch` | `project.slug` differs from the registration. | Fix `arksaw.yaml`, or the registration. |
+| `too_large` | The bundle is over 250 MB, or a file over 25 MB. | `npx arksaw-docs media push <file>` for large media; `check` names the files. |
+| `invalid_bundle` | The upload was not a valid bundle. | Usually a CLI and site version mismatch: update the kit pin. Report it if it persists. |
+| `busy` | Another publish for this project is still running. | Re-run the job when it finishes. |
+| `401 unauthenticated` | No usable OIDC token. | Check `id-token: write` on the job. |
+
+## When the build fails
+
+The publish step prints the site's diagnostics and exits 1; the live docs are unchanged.
+
+- **Content diagnostics** (`link.broken`, `schema.*`...): the same ones `npx arksaw-docs check` prints locally. Fix them and push.
+- **`compile.timeout` or `compile.memory`**: the site stopped a compile that ran too long or used too much memory. Look for a huge page, an enormous SVG or table, or a pathological pattern in a `_section.yaml`; split or simplify it.
+
+## Republishing
+
+Run the workflow by hand: Actions, Docs, Run workflow, on the default branch. It checks and publishes the branch's current state.
+
+## Reference
+
+The action is documented in the docs-kit repository (`Arksaw/arksaw-docs-kit`) at `docs/github-action.md`, published at https://projects.arksaw.com/projects/docs-kit/docs/github-action once the kit's own docs are published. The repository copy always exists.

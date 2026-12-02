@@ -6,6 +6,7 @@ import type { Build, Diagnostic } from '../types';
 import { compareStrings, formatDiagnostic } from '../util';
 import { planBundle, type BundlePlan } from './bundle';
 import { CliError, type Context } from './context';
+import { outdatedSkills } from './skills';
 
 export interface CheckResult {
   build: Build;
@@ -50,5 +51,10 @@ export async function checkCommand(ctx: Context, root: string, opts: { drafts?: 
   const pages = result.build.pages.length;
   const updates = result.build.updates.length;
   ctx.err(`checked ${pages} page${pages === 1 ? '' : 's'} and ${updates} update${updates === 1 ? '' : 's'}: ${summary(result)}\n`);
+  // Not a content diagnostic: a separate notice on stderr that never changes the exit code.
+  const outdated = await outdatedSkills(root).catch(() => []);
+  if (outdated.length) {
+    ctx.err(`notice: ${outdated.length} Claude Code skill${outdated.length === 1 ? ' is' : 's are'} older than this kit (${outdated.join(', ')}); run "arksaw-docs skills install" to update\n`);
+  }
   return result.errors ? 1 : 0;
 }
