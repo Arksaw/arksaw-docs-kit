@@ -3,8 +3,11 @@
 export { compileProject } from './compiler/compile';
 export { renderHtml } from './render';
 export { contentCss } from './content-css';
+export { sanitizeSvg } from './compiler/svg';
+export { clientAssets } from './client-assets';
 export { FORMAT_VERSION } from './types';
 export type {
+  AssetKind,
   AssetRef,
   AssetUsage,
   Build,
@@ -15,6 +18,7 @@ export type {
   Manifest,
   NavNode,
   NavSection,
+  PageFeature,
   ResolvedMedia,
   Resolver,
   Update,

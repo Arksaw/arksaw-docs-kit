@@ -1,9 +1,10 @@
 import { statSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { AssetRef, Build, CompileOptions, DocPage, Heading, Manifest, NavNode, NavSection, Update } from '../types';
+import { createHash } from 'node:crypto';
+import type { AssetRef, Build, CompileOptions, DocPage, Heading, Manifest, NavNode, NavSection, PageFeature, Update } from '../types';
 import { FORMAT_VERSION } from '../types';
-import { compareStrings, compareTuples, Diagnostics, escapeHtml, humanize, isIsoDate, SLUG, unescapeHtml } from '../util';
+import { compareStrings, compareTuples, Diagnostics, escapeHtml, humanize, isIsoDate, SLUG, slugify, unescapeHtml } from '../util';
 import { parseSectionConfig, validatePage, type SectionConfig } from '../schema/schema';
 import { loadManifest } from './manifest';
 import {
@@ -12,6 +13,7 @@ import {
   findTitle,
   firstParagraph,
   inlineChildren,
+  parseDirectiveAttributes,
   parseMarkdown,
   plainText,
   renderTokens,
@@ -20,7 +22,8 @@ import {
   type HeadingInfo,
   type Token,
 } from './markdown';
-import { isDirectory, isFile, MediaResolver, type ResolvedAsset } from './media';
+import { assetSlug, isDirectory, MediaResolver, textAssetType, type ResolvedAsset } from './media';
+import { renderOpenApi } from './openapi';
 import { inlineSvg } from './svg';
 import { parseYaml, splitFrontMatter } from './yaml';
 
@@ -57,6 +60,24 @@ interface Source {
   tags: string[];
   /** Rendered placeholder HTML. */
   html: string;
+  /** Assets shown, in document order (read back from `html`). */
+  usages: Usage[];
+  features: Set<PageFeature>;
+}
+
+interface Usage {
+  key: string;
+  sha256: string;
+  alt: string;
+  caption: string;
+}
+
+/** Where an asset is defined: a file, or a fenced block in a page. */
+interface AssetOrigin {
+  /** Distinguishes definitions: the file's path, or the page's path and line. */
+  id: string;
+  file: string;
+  line?: number;
 }
 
 interface Section {
@@ -133,8 +154,12 @@ class Compiler {
   private readonly updatesByRel = new Map<string, Source>();
   private readonly drafts = new Set<string>();
   private readonly sectionConfigs = new Map<string, SectionConfig>();
-  /** Referenced assets by sha256, the asset's identity. */
+  /** Referenced assets by "<kind>/<slug>", the item's identity. */
   private readonly assets = new Map<string, ResolvedAsset>();
+  private readonly origins = new Map<string, AssetOrigin>();
+  private readonly duplicates = new Set<string>();
+  /** Alt text and caption of figures that are not placeholders, by data-ak-u marker. */
+  private readonly notes: { alt: string; caption: string; key: string; sha256: string }[] = [];
   private sections = new Map<string, Section>();
   private rootSection!: Section;
 
@@ -192,10 +217,14 @@ class Compiler {
     }
 
     const order = this.readingOrder();
+    // OpenAPI references first: they add headings that links on any page may point to.
+    for (const src of [...this.docs, ...this.updates]) {
+      await this.guard(src.rel, undefined, () => this.openApiDirectives(src));
+    }
     for (const src of [...this.docs, ...this.updates]) {
       await this.guard(src.rel, undefined, async () => {
         await this.analyse(src);
-        src.html = renderTokens(src.tokens);
+        this.readUsages(src, renderTokens(src.tokens));
       });
     }
     this.validateSchemas();
@@ -208,6 +237,7 @@ class Compiler {
       html: src.html,
       headings: src.headings.map(toHeading),
       frontMatter: src.frontMatter,
+      features: [...src.features].sort(),
     }));
     const updates: Update[] = [...this.updates]
       .sort((a, b) => compareStrings(b.date, a.date) || compareStrings(a.slug, b.slug))
@@ -220,6 +250,7 @@ class Compiler {
         tags: src.tags,
         html: src.html,
         headings: src.headings.map(toHeading),
+        features: [...src.features].sort(),
       }));
 
     const diagnostics = this.diags.sorted();
@@ -231,7 +262,7 @@ class Compiler {
       nav: this.navSection(this.rootSection),
       order: order.map((p) => p.path),
       updates,
-      assets: this.assetsWithUsages(pages, updates),
+      assets: this.assetsWithUsages(order, [...this.updates].sort((a, b) => compareStrings(b.date, a.date) || compareStrings(a.slug, b.slug))),
       diagnostics,
     };
   }
@@ -252,20 +283,90 @@ class Compiler {
   }
 
   /**
-   * The asset list with usages, read from the placeholders in the compiled HTML so usages always
-   * match what the pages show: pages in reading order, then updates as listed, then position.
+   * The asset list with usages, read from the compiled HTML so usages always match what the pages
+   * show: pages in reading order, then updates as listed, then position.
    */
-  private assetsWithUsages(pages: DocPage[], updates: Update[]): AssetRef[] {
+  private assetsWithUsages(pages: Source[], updates: Source[]): AssetRef[] {
     const assets = new Map<string, AssetRef>();
-    for (const [sha, asset] of this.assets) assets.set(sha, { ...asset, usages: [] });
-    const collect = (where: 'page' | 'update', path: string, html: string) => {
-      placeholders(html).forEach((p, index) => {
-        assets.get(p.sha256)?.usages.push({ in: where, path, alt: p.alt, caption: p.caption, index });
+    for (const [key, asset] of this.assets) assets.set(key, { ...asset, usages: [] });
+    const collect = (where: 'page' | 'update', path: string, usages: Usage[]) => {
+      usages.forEach((u, index) => {
+        const asset = assets.get(u.key);
+        if (asset && asset.sha256 === u.sha256) asset.usages.push({ in: where, path, alt: u.alt, caption: u.caption, index });
       });
     };
-    for (const page of pages) collect('page', page.path, page.html);
-    for (const update of updates) collect('update', update.slug, update.html);
-    return [...assets.values()].sort((a, b) => compareStrings(a.sourcePath, b.sourcePath));
+    for (const page of pages) collect('page', page.path, page.usages);
+    for (const update of updates) collect('update', update.slug, update.usages);
+    return [...assets.values()].sort((a, b) => compareStrings(a.sourcePath, b.sourcePath) || compareStrings(a.kind, b.kind) || compareStrings(a.slug, b.slug));
+  }
+
+  /**
+   * Store a page's final HTML and read its asset usages from it: the media placeholders, and the
+   * data-ak-u markers on the figures the compiler finished itself (which are removed).
+   */
+  private readUsages(src: Source, html: string): void {
+    const usages: Usage[] = [];
+    src.html = html.replace(USAGE, (match, raw: string | undefined, figure: string | undefined, note: string | undefined) => {
+      if (raw !== undefined) {
+        const attrs: Record<string, string> = {};
+        for (const [, name, value] of raw.matchAll(PLACEHOLDER_ATTR)) attrs[name!] = unescapeHtml(value!);
+        if (attrs.sha256 && attrs.kind && attrs.slug) {
+          usages.push({ key: `${attrs.kind}/${attrs.slug}`, sha256: attrs.sha256, alt: attrs.alt ?? '', caption: attrs.caption ?? '' });
+        }
+        return match;
+      }
+      const n = this.notes[Number(note)];
+      if (n) usages.push({ key: n.key, sha256: n.sha256, alt: n.alt, caption: n.caption });
+      return figure!;
+    });
+    src.usages = usages;
+  }
+
+  /**
+   * Add an asset to the build. Returns false, after a diagnostic, when its slug is empty or another
+   * source of the same kind already has it.
+   */
+  private registerAsset(asset: ResolvedAsset, origin: AssetOrigin): boolean {
+    const what = { image: 'image', video: 'video', diagram: 'diagram', mermaid: 'Mermaid diagram', openapi: 'OpenAPI document' }[asset.kind];
+    if (!asset.slug) {
+      if (!this.duplicates.has(`invalid:${origin.id}`)) {
+        this.duplicates.add(`invalid:${origin.id}`);
+        this.diags.error(
+          'asset.slug.invalid',
+          origin.id === asset.sourcePath
+            ? `the file name of this ${what} gives an empty slug; name it with letters or digits (a-z, 0-9)`
+            : `the ${what}'s id "${asset.slug}" is not a slug: lower-case letters, digits and single hyphens`,
+          origin.file,
+          origin.line,
+        );
+      }
+      return false;
+    }
+    const key = `${asset.kind}/${asset.slug}`;
+    const known = this.origins.get(key);
+    if (known && known.id !== origin.id) {
+      const pair = `dup:${key}:${origin.id}`;
+      if (!this.duplicates.has(pair)) {
+        this.duplicates.add(pair);
+        const where = (o: AssetOrigin) => (o.line ? `${o.file}:${o.line}` : o.file);
+        const hint = 'slugs come from file names (fenced Mermaid blocks: their id) and must be unique per kind; rename one';
+        this.diags.error('asset.slug.duplicate', `${what} slug "${asset.slug}" is also used by ${where(origin)}; ${hint}`, known.file, known.line);
+        this.diags.error('asset.slug.duplicate', `${what} slug "${asset.slug}" is also used by ${where(known)}; ${hint}`, origin.file, origin.line);
+      }
+      return false;
+    }
+    if (!known) {
+      this.origins.set(key, origin);
+      this.assets.set(key, asset);
+    }
+    return true;
+  }
+
+  /** Attributes for a figure the compiler finishes itself: its asset and a usage marker. */
+  private assetAttrs(asset: ResolvedAsset, alt: string, caption: string): string {
+    const key = `${asset.kind}/${asset.slug}`;
+    this.notes.push({ key, sha256: asset.sha256, alt, caption });
+    return ` data-ak-asset="${escapeHtml(key)}" data-ak-u="${this.notes.length - 1}"`;
   }
 
   // ------------------------------------------------------------ loading
@@ -354,6 +455,8 @@ class Compiler {
       date: '',
       tags,
       html: '',
+      usages: [],
+      features: new Set(),
     };
 
     if (kind === 'update') {
@@ -518,6 +621,8 @@ class Compiler {
       } else if (tok.type === 'paragraph_open' && !inGallery.has(tok)) {
         const image = standaloneImage(tokens, i);
         if (image) standalone.add(image);
+      } else if (tok.type === 'fence' && /^mermaid(\s|$)/.test(tok.info.trim())) {
+        this.mermaidFence(src, tok, line);
       }
     }
 
@@ -681,11 +786,155 @@ class Compiler {
       );
       return null;
     }
-    // One asset per sha256. The same content at two paths is one asset; prefer a copy that is in
-    // the bundle (the site can ingest it) over a pointer, then the first path in compile order.
-    const known = this.assets.get(result.asset.sha256);
-    if (!known || (!known.inBundle && result.asset.inBundle)) this.assets.set(result.asset.sha256, result.asset);
+    // One asset per kind and slug; the same file used again is the same asset.
+    const file = result.asset.inBundle ? rel : `${rel}.ref`;
+    if (!this.registerAsset(result.asset, { id: rel, file })) return null;
     return result.asset;
+  }
+
+  /** A diagram, Mermaid file or OpenAPI document: read, hashed and registered. */
+  private async textAsset(src: Source, rel: string, line: number): Promise<{ asset: ResolvedAsset; text: string } | null> {
+    const type = textAssetType(rel);
+    const result = await this.media.text(rel);
+    if (!type) return null;
+    if (!result.ok) {
+      this.diags.error(result.code, result.message, src.rel, line);
+      return null;
+    }
+    const asset: ResolvedAsset = {
+      sha256: result.sha256,
+      kind: type.kind,
+      slug: assetSlug(rel),
+      mimeType: type.mimeType,
+      bytes: result.bytes,
+      sourcePath: rel,
+      inBundle: true,
+    };
+    if (type.kind === 'mermaid') asset.content = result.text;
+    if (!this.registerAsset(asset, { id: rel, file: rel })) return null;
+    return { asset, text: result.text };
+  }
+
+  /** The figure for a Mermaid diagram: its source, which the host's script draws. */
+  private mermaidHtml(src: Source, asset: ResolvedAsset, source: string, alt: string, caption: string): string {
+    src.features.add('mermaid');
+    const altAttr = alt ? ` data-ak-alt="${escapeHtml(alt)}"` : '';
+    return (
+      `<figure class="ak-figure ak-mermaid"${this.assetAttrs(asset, alt, caption)}${altAttr}>` +
+      `<pre class="ak-mermaid-source">${escapeHtml(source.replace(/\s+$/, ''))}</pre>` +
+      `${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ''}</figure>\n`
+    );
+  }
+
+  /** A fenced block with the info string `mermaid {id="..." alt="..." caption="..."}`. */
+  private mermaidFence(src: Source, tok: Token, line: number): void {
+    const info = tok.info.trim();
+    const rest = info.slice('mermaid'.length).trim();
+    if (!rest) {
+      this.diags.error('mermaid.id', 'a Mermaid block needs an id, which is its slug: ```mermaid {id="sync-flow" alt="..." caption="..."}', src.rel, line);
+      return;
+    }
+    if (!rest.startsWith('{') || !rest.endsWith('}')) {
+      this.diags.error('directive.syntax', 'write the Mermaid block\'s attributes in braces: ```mermaid {id="sync-flow"}', src.rel, line);
+      return;
+    }
+    const { attrs, error } = parseDirectiveAttributes(rest);
+    if (error) {
+      this.diags.error('directive.syntax', `mermaid block: ${error}`, src.rel, line);
+      return;
+    }
+    for (const key of Object.keys(attrs)) {
+      if (!['id', 'alt', 'caption'].includes(key)) this.diags.error('directive.attribute', `a Mermaid block has no attribute "${key}"; it takes id, alt, caption`, src.rel, line);
+    }
+    const id = attrs.id ?? '';
+    if (!id) {
+      this.diags.error('mermaid.id', 'a Mermaid block needs an id, which is its slug: ```mermaid {id="sync-flow"}', src.rel, line);
+      return;
+    }
+    const content = tok.content;
+    const asset: ResolvedAsset = {
+      sha256: createHash('sha256').update(content, 'utf8').digest('hex'),
+      kind: 'mermaid',
+      slug: SLUG.test(id) ? id : '',
+      mimeType: 'text/vnd.mermaid',
+      bytes: Buffer.byteLength(content, 'utf8'),
+      sourcePath: src.rel,
+      inBundle: false,
+      content,
+    };
+    if (!asset.slug) {
+      this.diags.error('asset.slug.invalid', `the Mermaid block's id "${id}" is not a slug: lower-case letters, digits and single hyphens`, src.rel, line);
+      return;
+    }
+    if (!this.registerAsset(asset, { id: `${src.rel}:${line}`, file: src.rel, line })) return;
+    const alt = (attrs.alt ?? '').trim();
+    if (!alt) this.diags.warn('media.alt', `Mermaid diagram "${id}" has no alt text`, src.rel, line);
+    tok.meta = { html: this.mermaidHtml(src, asset, content, alt, (attrs.caption ?? '').trim()) };
+  }
+
+  /**
+   * Render every ::openapi directive of a page and add its headings, before links are resolved
+   * anywhere, so a link may point at an operation.
+   */
+  private async openApiDirectives(src: Source): Promise<void> {
+    for (const tok of src.tokens) {
+      if (tok.type !== 'ak_directive') continue;
+      const meta = tok.meta as DirectiveMeta;
+      if (meta.name !== 'openapi' || meta.error) continue;
+      const line = this.fileLine(src, tok.map?.[0] ?? 0);
+      for (const key of Object.keys(meta.attrs)) {
+        if (!['src', 'caption'].includes(key)) this.diags.error('directive.attribute', `::openapi has no attribute "${key}"; it takes src, caption`, src.rel, line);
+      }
+      meta.html = '';
+      if (!meta.attrs.src) {
+        this.diags.error('directive.attribute', '::openapi needs src="api/openapi.yaml"', src.rel, line);
+        continue;
+      }
+      const rel = this.mediaPath(src, meta.attrs.src, line);
+      if (!rel) continue;
+      if (textAssetType(rel)?.kind !== 'openapi') {
+        this.diags.error('media.kind', `::openapi takes a .yaml, .yml or .json file, not ${rel}`, src.rel, line);
+        continue;
+      }
+      const result = await this.media.text(rel);
+      if (!result.ok) {
+        this.diags.error(result.code, result.message, src.rel, line);
+        continue;
+      }
+      const bodyLine = tok.map?.[0] ?? 0;
+      const added: HeadingInfo[] = [];
+      const rendered = renderOpenApi(result.text, (level, text, preferred) => {
+        const base = slugify(preferred || text);
+        let id = base;
+        for (let n = 1; src.ids.has(id); n++) id = `${base}-${n}`;
+        src.ids.add(id);
+        added.push({ level, id, text, line: bodyLine, generated: true });
+        return id;
+      });
+      for (const e of rendered.problems) {
+        const seen = `${rel}\0${e.code}\0${e.line ?? 0}\0${e.message}`;
+        if (this.duplicates.has(seen)) continue;
+        this.duplicates.add(seen);
+        if (e.severity === 'error') this.diags.error(e.code, `${rel}: ${e.message}`, rel, e.line);
+        else this.diags.warn(e.code, `${rel}: ${e.message}`, rel, e.line);
+      }
+      if (rendered.problems.some((e) => e.severity === 'error')) {
+        for (const h of added) src.ids.delete(h.id);
+        this.diags.error('openapi.invalid', `${rel} could not be shown; see the problems reported on it`, src.rel, line);
+        continue;
+      }
+      const loaded = await this.textAsset(src, rel, line);
+      if (!loaded) {
+        for (const h of added) src.ids.delete(h.id);
+        continue;
+      }
+      const at = src.headings.findIndex((h) => h.line > bodyLine);
+      src.headings.splice(at < 0 ? src.headings.length : at, 0, ...added);
+      const caption = (meta.attrs.caption ?? '').trim();
+      meta.html =
+        `<section class="ak-openapi"${this.assetAttrs(loaded.asset, '', caption)}>` +
+        `${caption ? `<p class="ak-openapi-caption">${escapeHtml(caption)}</p>` : ''}${rendered.html}</section>\n`;
+    }
   }
 
   private async imageHtml(src: Source, token: Token, line: number, block: boolean): Promise<string> {
@@ -695,23 +944,40 @@ class Compiler {
     const rel = this.mediaPath(src, raw, line);
     if (!rel) return '';
 
-    if (rel.toLowerCase().endsWith('.svg')) {
-      const abs = path.join(this.root, rel);
-      if (!(await isFile(abs))) {
-        this.diags.error('media.missing', `${rel} does not exist`, src.rel, line);
+    const textKind = textAssetType(rel)?.kind;
+    if (textKind === 'openapi') {
+      this.diags.error('media.kind', `${rel} is shown with ::openapi{src="..."}, not as an image`, src.rel, line);
+      return '';
+    }
+    if (textKind === 'mermaid') {
+      if (!block) {
+        this.diags.error('mermaid.inline', `Mermaid diagram ${rel} must be on a line of its own`, src.rel, line);
         return '';
       }
-      const result = inlineSvg(await readFile(abs, 'utf8'), alt);
-      if (result.error) {
-        this.diags.error('svg.invalid', `${rel}: ${result.error}`, src.rel, line);
+      const loaded = await this.textAsset(src, rel, line);
+      if (!loaded) return '';
+      if (!alt) this.diags.warn('media.alt', `Mermaid diagram ${rel} has no alt text`, src.rel, line);
+      return this.mermaidHtml(src, loaded.asset, loaded.text, alt, caption);
+    }
+    if (textKind === 'diagram') {
+      const result = await this.media.text(rel);
+      if (!result.ok) {
+        this.diags.error(result.code, result.message, src.rel, line);
         return '';
       }
-      if (result.removed.length) {
-        this.diags.warn('svg.sanitized', `${rel}: removed ${result.removed.slice(0, 6).join(', ')}${result.removed.length > 6 ? ', ...' : ''}`, src.rel, line);
+      const svg = inlineSvg(result.text, alt);
+      if (svg.error) {
+        this.diags.error('svg.invalid', `${rel}: ${svg.error}`, src.rel, line);
+        return '';
       }
+      if (svg.removed.length) {
+        this.diags.warn('svg.sanitized', `${rel}: removed ${svg.removed.slice(0, 6).join(', ')}${svg.removed.length > 6 ? ', ...' : ''}`, src.rel, line);
+      }
+      const loaded = await this.textAsset(src, rel, line);
+      if (!loaded) return '';
       if (!alt) this.diags.warn('media.alt', `diagram ${rel} has no alt text`, src.rel, line);
-      if (!block) return `<span class="ak-diagram ak-diagram-inline">${result.html}</span>`;
-      return `<figure class="ak-figure ak-diagram">${result.html}${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ''}</figure>`;
+      if (!block) return `<span class="ak-diagram ak-diagram-inline"${this.assetAttrs(loaded.asset, alt, '')}>${svg.html}</span>`;
+      return `<figure class="ak-figure ak-diagram"${this.assetAttrs(loaded.asset, alt, caption)}>${svg.html}${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ''}</figure>`;
     }
 
     const asset = await this.asset(src, rel, line, 'image');
@@ -754,11 +1020,13 @@ class Compiler {
         meta.html = `${placeholder(asset, meta.attrs.alt ?? '', meta.attrs.caption ?? '')}\n`;
         return;
       }
+      case 'openapi':
+        return; // rendered before links, by openApiDirectives
       case 'gallery':
         this.diags.error('directive.syntax', 'gallery is a container: open it with ":::gallery" and close it with ":::"', src.rel, line);
         return;
       default:
-        this.diags.error('directive.unknown', `unknown directive ::${meta.name}; directives are ::toc, ::video and :::gallery`, src.rel, line);
+        this.diags.error('directive.unknown', `unknown directive ::${meta.name}; directives are ::toc, ::video, ::openapi and :::gallery`, src.rel, line);
     }
   }
 
@@ -770,10 +1038,10 @@ class Compiler {
     }
     if (!meta.closed) this.diags.error('directive.unclosed', `:::${meta.name} has no closing ":::" line`, src.rel, line);
     if (meta.name !== 'gallery') {
-      const known = ['toc', 'video'].includes(meta.name);
+      const known = ['toc', 'video', 'openapi'].includes(meta.name);
       this.diags.error(
         known ? 'directive.syntax' : 'directive.unknown',
-        known ? `${meta.name} is a leaf directive: write ::${meta.name} on one line` : `unknown directive :::${meta.name}; directives are ::toc, ::video and :::gallery`,
+        known ? `${meta.name} is a leaf directive: write ::${meta.name} on one line` : `unknown directive :::${meta.name}; directives are ::toc, ::video, ::openapi and :::gallery`,
         src.rel,
         line,
       );
@@ -827,7 +1095,7 @@ class Compiler {
           frontMatter: src.frontMatter,
           fieldLine: src.fieldLine,
           frontMatterLine: 1,
-          h2: src.headings.filter((h) => h.level === 2).map((h) => ({ text: h.text, line: this.fileLine(src, h.line) })),
+          h2: src.headings.filter((h) => h.level === 2 && !h.generated).map((h) => ({ text: h.text, line: this.fileLine(src, h.line) })),
           lastLine: src.lastLine,
         },
         this.diags,
@@ -836,29 +1104,19 @@ class Compiler {
   }
 }
 
-const PLACEHOLDER = /<arksaw-media\s([^>]*)><\/arksaw-media>/g;
-const PLACEHOLDER_ATTR = /([a-z][a-z0-9-]*)="([^"]*)"/g;
-
 /**
- * The media placeholders in compiled HTML, in document order. Compiled HTML escapes every '<' and
- * '"' in content, so only placeholders the compiler wrote can match.
+ * Media placeholders, and the usage markers on figures the compiler finished itself, in compiled
+ * HTML. Compiled HTML escapes every '<' in content, so only tags the compiler wrote can match.
  */
-export function placeholders(html: string): { sha256: string; alt: string; caption: string }[] {
-  const out: { sha256: string; alt: string; caption: string }[] = [];
-  for (const [, raw] of html.matchAll(PLACEHOLDER)) {
-    const attrs: Record<string, string> = {};
-    for (const [, name, value] of raw!.matchAll(PLACEHOLDER_ATTR)) attrs[name!] = unescapeHtml(value!);
-    if (attrs.sha256) out.push({ sha256: attrs.sha256, alt: attrs.alt ?? '', caption: attrs.caption ?? '' });
-  }
-  return out;
-}
+const USAGE = /<arksaw-media\s([^>]*)><\/arksaw-media>|(<[a-z]+ class="[^"<>]*" data-ak-asset="[^"<>]*") data-ak-u="(\d+)"/g;
+const PLACEHOLDER_ATTR = /([a-z][a-z0-9-]*)="([^"]*)"/g;
 
 function toHeading(h: HeadingInfo): Heading {
   return { level: h.level, id: h.id, text: h.text };
 }
 
 function placeholder(asset: ResolvedAsset, alt: string, caption: string): string {
-  return `<arksaw-media sha256="${asset.sha256}" kind="${asset.kind}" alt="${escapeHtml(alt)}"${caption ? ` caption="${escapeHtml(caption)}"` : ''}></arksaw-media>`;
+  return `<arksaw-media sha256="${asset.sha256}" kind="${asset.kind}" slug="${escapeHtml(asset.slug)}" alt="${escapeHtml(alt)}"${caption ? ` caption="${escapeHtml(caption)}"` : ''}></arksaw-media>`;
 }
 
 function fileExistsSync(p: string): boolean {

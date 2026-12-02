@@ -129,15 +129,30 @@ interface Context {
  * throws: anything unexpected becomes `error`.
  */
 export function inlineSvg(source: string, alt: string): InlineSvgResult {
+  return sanitize(source, alt, false);
+}
+
+/**
+ * The standalone, safe form of a diagram (CONTRACT.md section 3): the same sanitising as inlining,
+ * as a complete SVG document with its namespace and its own width and height, for a host to
+ * publish in place of the original file. Throws when the source is not a usable SVG.
+ */
+export function sanitizeSvg(source: string): string {
+  const result = sanitize(source, '', true);
+  if (result.error) throw new Error(result.error);
+  return result.html;
+}
+
+function sanitize(source: string, alt: string, standalone: boolean): InlineSvgResult {
   try {
-    return inlineSvgUnsafe(source, alt);
+    return sanitizeUnsafe(source, alt, standalone);
   } catch (err) {
     const message = err instanceof RangeError ? 'SVG is nested too deeply' : `cannot process SVG: ${err instanceof Error ? err.message : String(err)}`;
     return { html: '', removed: [], error: message };
   }
 }
 
-function inlineSvgUnsafe(source: string, alt: string): InlineSvgResult {
+function sanitizeUnsafe(source: string, alt: string, standalone: boolean): InlineSvgResult {
   if (Buffer.byteLength(source) > MAX_SVG_BYTES) {
     return { html: '', removed: [], error: `SVG is larger than ${MAX_SVG_BYTES / 1_000_000} MB` };
   }
@@ -154,9 +169,20 @@ function inlineSvgUnsafe(source: string, alt: string): InlineSvgResult {
   if (problem) return { html: '', removed: [], error: problem };
 
   const body = serializeChildren(root, ctx);
-  const attrs = serializeAttributes(root, ctx, true);
+  let attrs = serializeAttributes(root, ctx, true);
   const classes = [scope];
-  const label = alt ? ` role="img" aria-label="${escapeHtml(alt)}"` : ' aria-hidden="true"';
+  let label = alt ? ` role="img" aria-label="${escapeHtml(alt)}"` : ' aria-hidden="true"';
+  if (standalone) {
+    // A document of its own: the namespace, and a size from the original's width and height when
+    // they are plain lengths.
+    label = '';
+    let size = '';
+    for (const name of ['width', 'height']) {
+      const value = root.attribs[name]?.trim();
+      if (value && /^\d{1,6}(\.\d{1,4})?(px|%)?$/.test(value)) size += ` ${name}="${value}"`;
+    }
+    attrs = ` xmlns="http://www.w3.org/2000/svg"${size}${attrs}`;
+  }
   const html = `<svg${attrs.replace(/ class="([^"]*)"/, (_, c: string) => {
     classes.push(c);
     return '';
@@ -423,7 +449,16 @@ function scopeRule(rule: Rule, ctx: Context): void {
   }
   const scope = `:where(.${ctx.scope})`;
   const rootSelectors = selectors.filter((s) => !PSEUDO_ELEMENT.test(s) && !/[>+~]\s*$/.test(s)).map((s) => `${s}${scope}`);
-  rule.selectors = selectors.map((s) => `${scope} ${s}`);
+  // A selector such as ".diagram .label" names the root <svg> in its first compound. Scoped as
+  // ":where(.scope) .diagram .label" it would need a .diagram inside the root and match nothing,
+  // so a copy with that compound on the root itself is added: ".diagram:where(.scope) .label".
+  // Only for descendant and child combinators: what follows still lies inside the diagram.
+  const rooted: string[] = [];
+  for (const s of selectors) {
+    const split = splitFirstCompound(s);
+    if (split && !PSEUDO_ELEMENT.test(split.first)) rooted.push(`${split.first}${scope}${split.rest}`);
+  }
+  rule.selectors = [...selectors.map((s) => `${scope} ${s}`), ...rooted];
   if (!rootSelectors.length) return;
   const rootRule = rule.clone();
   rootRule.selectors = rootSelectors;
@@ -431,6 +466,36 @@ function scopeRule(rule: Rule, ctx: Context): void {
     if (decl.type === 'decl' && !ROOT_PROPERTIES.test(decl.prop)) decl.remove();
   }
   if (rootRule.nodes.length) rule.after(rootRule);
+}
+
+/**
+ * Split a selector after its first compound selector when a descendant or child combinator
+ * follows it: ".a .b > c" -> { first: ".a", rest: " .b > c" }. Null when the selector is a single
+ * compound, the first combinator is a sibling combinator, or the text is not understood. One
+ * linear pass; brackets, parentheses and quotes are skipped as units.
+ */
+export function splitFirstCompound(selector: string): { first: string; rest: string } | null {
+  let depth = 0;
+  let quote = '';
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector[i]!;
+    if (quote) {
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    else if (depth === 0 && (ch === ' ' || ch === '\t' || ch === '\n' || ch === '>' || ch === '+' || ch === '~')) {
+      const first = selector.slice(0, i);
+      let j = i;
+      while (j < selector.length && /\s/.test(selector[j]!)) j++;
+      const combinator = selector[j];
+      if (!first || combinator === '+' || combinator === '~' || j >= selector.length) return null;
+      return { first, rest: selector.slice(i) };
+    }
+  }
+  return null;
 }
 
 const DARK = /prefers-color-scheme\s*:\s*dark/i;

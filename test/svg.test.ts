@@ -1,7 +1,7 @@
 import { parseDocument } from 'htmlparser2';
 import type { ChildNode, Element } from 'domhandler';
 import { describe, expect, it } from 'vitest';
-import { inlineSvg } from '../src/compiler/svg';
+import { inlineSvg, splitFirstCompound } from '../src/compiler/svg';
 
 /** Everything a browser could execute or fetch, checked on the output parsed as HTML. */
 function assertSafe(html: string): void {
@@ -171,5 +171,34 @@ describe('inlineSvg sanitiser', () => {
     expect(result.html).toContain('color-mix(in srgb, red 50%, var(--c))');
     expect(result.html).toContain('calc((1px + 2px) * 2)');
     expect(result.html).toContain('stroke="rgb(1,2,3)"');
+  });
+  it('keeps descendant selectors that name the root svg working after inlining', () => {
+    // The trap: ".diagram .label" became ":where(.scope) .diagram .label", which needs a
+    // .diagram inside the root and so matched nothing, silently.
+    const result = inlineSvg(
+      `<svg class="diagram" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><style>.diagram .label { fill: red } svg > g { stroke: blue } .diagram + .x { fill: red } .diagram ~ * { fill: red } .diagram .a::before { fill: red }</style><g><text class="label">x</text></g></svg>`,
+      'x',
+    );
+    const css = /<style>([\s\S]*)<\/style>/.exec(result.html)?.[1] ?? '';
+    const scope = /class="(ak-svg-[0-9a-f]{10})/.exec(result.html)![1]!;
+    expect(css).toContain(`:where(.${scope}) .diagram .label, .diagram:where(.${scope}) .label { fill: red }`);
+    expect(css).toContain(`svg:where(.${scope}) &gt; g`);
+    // Sibling combinators would reach outside the diagram: no root copy for them.
+    expect(css).not.toContain(`.diagram:where(.${scope}) +`);
+    expect(css).not.toContain(`.diagram:where(.${scope}) ~`);
+    expect(css).toContain(`.diagram:where(.${scope}) .a::before { fill`);
+    assertSafe(result.html);
+  });
+
+  it('splits a selector after its first compound only where that is safe', () => {
+    expect(splitFirstCompound('.a .b')).toEqual({ first: '.a', rest: ' .b' });
+    expect(splitFirstCompound('svg>g')).toEqual({ first: 'svg', rest: '>g' });
+    expect(splitFirstCompound('.a[title="x y"] .b')).toEqual({ first: '.a[title="x y"]', rest: ' .b' });
+    expect(splitFirstCompound('.a:not(.b .c) .d')).toEqual({ first: '.a:not(.b .c)', rest: ' .d' });
+    expect(splitFirstCompound('.a')).toBeNull();
+    expect(splitFirstCompound('.a + .b')).toBeNull();
+    expect(splitFirstCompound('.a ~ .b')).toBeNull();
+    expect(splitFirstCompound('.a ')).toBeNull();
+    expect(splitFirstCompound(`${'('.repeat(5000)} .a`)).toBeNull();
   });
 });
