@@ -42,4 +42,4 @@ Say "No findings" when there are none, and state that `check` was clean.
 
 ## Reference
 
-The rules behind the checklist are in the docs-kit repository (`Arksaw/arksaw-docs-kit`) under `docs/format/`, published at https://projects.arksaw.com/projects/docs-kit/docs/format once the kit's own docs are published. The repository copy always exists.
+The rules behind the checklist are documented under https://projects.arksaw.com/projects/arksaw-docs/docs/format; the source is `docs/format/` in the `Arksaw/arksaw-docs` repository.

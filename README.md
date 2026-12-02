@@ -6,7 +6,7 @@ The shared documentation toolkit for Arksaw projects. One compiler, used three w
   migrate and publish docs, upload large media, and install Claude Code skills (`skills`).
 - **As a shared GitHub action** (`action.yml`) that checks docs on every push and pull request and
   publishes them from the default branch with the job's GitHub OIDC token.
-- **As a library** (`@arksaw/docs-kit`) that [arksaw-site](https://github.com/Arksaw/arksaw-site)
+- **As a library** (`@arksaw/docs-kit`) that arksaw-site ([Arksaw/arksaw-docs](https://github.com/Arksaw/arksaw-docs))
   uses to compile each published bundle. It loads from CommonJS and ESM, with type declarations.
 
 `CONTRACT.md` is the interface between this kit and the site: source layout, manifest, pointer
@@ -29,8 +29,9 @@ preset such as `arksaw/research-note` or `arksaw/flight-test`.
 Large media is not committed. `arksaw-docs media push <file>` uploads it to the site and writes a
 small `<file>.ref` pointer beside it; pages reference the plain path.
 
-The full reference is in [`docs/`](docs/index.md), written in the kit's own format; preview it
-with `npx arksaw-docs serve` in this repo.
+The full reference is published at https://projects.arksaw.com/projects/arksaw-docs/docs, together
+with the site's documentation; its source is `docs/` in `Arksaw/arksaw-docs`. This repository's own
+`docs/` holds a single page pointing there, which CI checks.
 
 ## Using it in a project
 
@@ -45,11 +46,11 @@ npx arksaw-docs migrate                          # once, for docs written for th
 npx arksaw-docs login && npx arksaw-docs publish # from a laptop; CI uses the action instead
 ```
 
-The docs workflow a project uses is written by `init` and shown in
-[`docs/github-action.md`](docs/github-action.md). The six shipped skills and how installed copies
-are tracked are described in [`docs/skills.md`](docs/skills.md). GitHub Actions setup, including the permissions the calling job needs and the repository setting
-that lets other Arksaw repositories use this private action, is in
-[`docs/github-action.md`](docs/github-action.md).
+The docs workflow a project uses is written by `init` and documented, with the GitHub Actions
+permissions it needs and the repository setting that lets other Arksaw repositories use this private
+action, at https://projects.arksaw.com/projects/arksaw-docs/docs/publishing/publishing-from-ci. The
+six shipped skills and how installed copies are tracked are described at
+https://projects.arksaw.com/projects/arksaw-docs/docs/publishing/skills.
 
 ## Developing
 
@@ -60,7 +61,7 @@ npm ci              # installs and builds dist/ (prepare)
 npm run lint
 npm run typecheck
 npm test            # vitest: compiler, sanitiser, CLI against a fake site, built-package smoke tests
-node dist/cli.cjs check   # this repo's own docs must pass with no diagnostics
+node dist/cli.cjs check   # the one-page docs/ fixture must pass with no diagnostics
 ```
 
 `test/marionette.test.ts` is an optional acceptance run: when `../marionette_fpv` exists, it

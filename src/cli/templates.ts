@@ -1,6 +1,6 @@
 // The docs workflow a project uses. This is the single source for its shape: `init` writes it,
-// and docs/github-action.md and the arksaw-docs-ci skill show it verbatim (a test keeps them in
-// step).
+// and the arksaw-docs-ci skill shows it verbatim (a test keeps them in step), as do the published
+// docs (docs/publishing/publishing-from-ci.md in Arksaw/arksaw-docs).
 
 /** The workflow for a project, pinned to the kit version `version` (e.g. "0.4.0"). */
 export function docsWorkflow(version: string, branch = 'main'): string {
