@@ -5,13 +5,14 @@ summary: The Claude Code skills the kit ships for writing, reviewing and publish
 
 # Claude Code skills
 
-The kit ships six [Claude Code](https://code.claude.com/docs/en/skills) skills: short instructions an agent loads when its task matches. `npx arksaw-docs skills install` copies them into a project; commit them with the project.
+The kit ships seven [Claude Code](https://code.claude.com/docs/en/skills) skills: short instructions an agent loads when its task matches. `npx arksaw-docs skills install` copies them into a project; commit them with the project.
 
 | Skill | For |
 | --- | --- |
 | `arksaw-docs-write` | Adding or editing a docs page: where it goes, front matter, links, the check and preview loop. |
 | `arksaw-docs-media` | Photos, video, galleries and SVG diagrams: alt text and captions, `media push`, themed diagrams. |
 | `arksaw-docs-update` | Posting a dated update. |
+| `arksaw-docs-read` | Finding and reading published docs across projects with the [read commands](cli.md#reading-published-docs). |
 | `arksaw-docs-review` | Reviewing docs before a merge, with a checklist. |
 | `arksaw-docs-ci` | The docs workflow, site registration, and what each publish error means. |
 | `arksaw-docs-setup` | Starting docs in a project with `init`, choosing sections and schemas. |

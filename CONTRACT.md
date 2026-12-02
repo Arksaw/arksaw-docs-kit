@@ -404,12 +404,16 @@ An item that is still used on some page is not orphaned, even if it was dropped 
 
 Public read API, no authentication, live builds only:
 
-- `GET /api/v1/projects/:slug/media` → `{ project, items }`. Each item has `kind`, `slug`,
-  `versions` (a count), `orphaned`, `orphanedAt` and `lastUsages` (both only when orphaned), and
-  the current version's fields. `?orphaned=only|exclude` filters; the default returns both.
+- `GET /api/v1/projects/:slug/media` → `{ project, items }`, `project` being the slug. Each item
+  has `kind`, `slug`, `url` (its history page, section 7), `versions` (a count), `orphaned`,
+  `orphanedAt` and `lastUsages` (both only when orphaned; `lastUsages` entries have the shape of
+  `usages` below), and the current version's fields. `?orphaned=only|exclude` filters; the
+  default returns both. Project and page responses that carry `orphanedMedia` use this item
+  shape.
 - `GET /api/v1/projects/:slug/media/:kind/:assetSlug` → the item with `versions`, newest first.
   Each version has `sha256`, `commit`, `publishedAt`, `usages` (`in`, `path`, `alt`, `caption`),
-  and how to show it: `src` and `sources` for an image, `src` for a diagram (the sanitised SVG),
+  and how to show it: `src` and `sources` (`{ src, type, width }[]`, the renditions) for an
+  image, `src` for a diagram (the sanitised SVG),
   `poster` and, when kept, `src` for a video, `content` for Mermaid, `src` for an OpenAPI
   document.
 - `GET /api/v1/projects/:slug/media/:id` (by asset id) stays as it is.
@@ -449,16 +453,21 @@ Responses that depend on nothing private send `Access-Control-Allow-Origin: *`.
   an `ak-content` element). `markdown` is the page's source file as written, front matter
   included. `previous` and `next` are `{ path, title }` or `null`. `?format=html|markdown` leaves
   the other one out. With `Accept: text/markdown` the response is the source alone.
-- `GET /projects/:slug/updates?limit=&cursor=` → `{ updates: UpdateSummary[], nextCursor }`.
+- `GET /projects/:slug/updates?limit=&cursor=` → `{ updates: UpdateSummary[], nextCursor }`;
+  `nextCursor` is an opaque string, or `null` after the last page.
   `UpdateSummary`: `slug`, `title`, `date`, `summary`, `tags`, `url`.
 - `GET /projects/:slug/updates/:updateSlug` → `UpdateSummary` plus `headings`, `features`,
   `html`, `markdown`.
-- `GET /notes?limit=&cursor=` and `GET /notes/:slug`: the same shapes, for every published note
-  whether or not it came from a repository; each carries `project` (slug or `null`).
-- `GET /tags` → `{ tags: { tag, projects, notes }[] }`. `GET /tags/:tag` → `{ tag, projects,
-  notes }`.
+- `GET /notes?limit=&cursor=` → `{ notes: NoteSummary[], nextCursor }` and `GET /notes/:slug`
+  → the update detail shape, for every published note whether or not it came from a
+  repository. `NoteSummary` is `UpdateSummary` plus `project` (slug or `null`); the detail also
+  carries `project`.
+- `GET /tags` → `{ tags: { tag, projects, notes }[] }`, where `projects` and `notes` are counts.
+  `GET /tags/:tag` → `{ tag, projects: ProjectSummary[], notes: NoteSummary[] }`.
 - `GET /search?q=&project=&limit=` → `{ query, results }`. A result is `{ project, type: "page" |
-  "update", path, title, snippet, url }`; `snippet` is plain text with the match marked by
+  "update", path, title, snippet, url }`; `project` is the slug; `path` is the `DocPage.path`
+  (`""` for the docs home) of a page and the update slug of an update; `snippet` is plain text
+  (it may contain line breaks) with the match marked by
   `**…**`. Searches titles, headings and body text of live builds. `limit` defaults to 20, at
   most 50. `400 invalid_query` when `q` is empty.
 - `GET /openapi.json` → the OpenAPI 3.1 description of this API, generated from the code.
@@ -478,17 +487,44 @@ export function createClient(options: {
   token?: string;                         // a CLI token; omit for public reading
 }): Client;                               // one typed method per endpoint above and in section 8
 
+export interface Client {
+  readonly baseUrl: string;               // normalised: no trailing slash
+  readonly authenticated: boolean;        // true when requests carry a token
+  get<T>(path: string, query?: Record<string, string | number | undefined>): Promise<T>;
+  session(); projects({ tag? }); project(slug); docs(slug);
+  page(slug, path?, { format? }); pageSource(slug, path?);   // pageSource: Accept: text/markdown
+  updates(slug, { limit?, cursor? }); update(slug, updateSlug);
+  notes({ limit?, cursor? }); note(slug); tags(); tag(tag);
+  search(q, { project?, limit? }); media(slug, { orphaned? }); mediaItem(slug, kind, assetSlug);
+  mediaAsset(slug, assetId); openapi();
+}
+
+// A failed request. status 0: the site could not be reached. code: the API's `error`, else
+// `network_error`, `invalid_response` (a 2xx that is not JSON) or `http_<status>`.
+export class ApiError extends Error { status: number; code: string; url: string }
+
 export interface CommandIo {
   client: Client;
   stdout(text: string): void;
   stderr(text: string): void;
   columns?: number;                       // for wrapping; no wrapping when absent
+  color?: boolean;                        // bold and dim ANSI styling; default false
+  program?: string;                       // how suggested commands start; default "arksaw-docs",
+                                          // "" for bare commands
+  connect?(site: string): Client | Promise<Client>;   // the client for --site <url>; default:
+                                          // createClient({ baseUrl: site }), with no token
+  explain?(error: ApiError, client: Client): string | undefined;  // extra stderr line(s) after a
+                                          // failed request, e.g. how to fix a bad token
 }
 
 export const readCommands: CommandSpec[]; // name, summary, usage, arguments and options
 export function runReadCommand(argv: string[], io: CommandIo): Promise<number>;   // exit code
 export function isReadCommand(argv: string[]): boolean;
 ```
+
+The client sends only `Accept` and, with a token, `Authorization`, so a public request from
+another origin is a CORS simple request. In a browser on the site it sends no token: `fetch`
+sends the session cookie to the same origin by default.
 
 The `arksaw-docs` binary and the site's browser terminal both call `runReadCommand`, so a
 command behaves the same in both. The read commands:
@@ -497,18 +533,29 @@ command behaves the same in both. The read commands:
 |---|---|
 | `projects [--tag <tag>]` | every project |
 | `project <slug>` | one project: description, docs, recent updates |
-| `docs ls <slug>` | the project's pages as a tree |
+| `docs ls <slug> [--long]` | the project's pages as a tree; `--long` adds summaries |
 | `docs read <slug> [<path>]` | a page as Markdown (the docs home without a path) |
-| `updates <slug>` and `updates read <slug> <update>` | updates |
+| `updates <slug> [--limit <n>] [--cursor <c>]` and `updates read <slug> <update>` | updates |
 | `search <query> [--project <slug>] [--limit <n>]` | matches across projects |
 | `media ls <slug> [--orphaned]` | media items |
 | `media history <slug> <kind>/<asset-slug>` | one item's versions |
 | `api <path>` | the raw JSON of any read endpoint |
 
-Every read command takes `--json` (the API response, unformatted) and `--site <url>`. Output
-without `--json` is plain text meant to be read by a person or a language model: no colour
-unless the terminal supports it, no decoration that wastes tokens. A failed request prints the
-API's `message` to stderr and exits 1; bad usage exits 2.
+Every read command takes `--json` (the API response, unformatted), `--site <url>` and `--help`;
+`help` (or no arguments) and `<group> --help` (`docs`, `updates`, `media`) list the commands.
+`--json` prints the response of the request the command makes: `docs read` asks for
+`?format=markdown`, so its JSON has no `html`. Output without `--json` is plain text meant to be
+read by a person or a language model: no colour unless the terminal supports it, no decoration
+that wastes tokens, and every listing names the command that goes one level deeper. `docs read`
+and `updates read` print the `markdown` field exactly. A failed request prints the API's
+`message` to stderr and exits 1 (after a `404`, also the command that lists what exists); bad
+usage exits 2. `updates read` is always the subcommand, so a project whose slug is `read` lists
+its updates with `api /projects/read/updates`.
 
 In the browser terminal every other `arksaw-docs` command (`check`, `publish`, `login` and the
-rest) prints one line saying it needs the installed CLI.
+rest) prints one line saying it needs the installed CLI, and exits 1; `runReadCommand` does this
+itself for those names.
+
+The binary resolves the site as its other commands do (`--site`, `$ARKSAW_SITE`, the default)
+and sends a token only when it has one: `$ARKSAW_TOKEN`, else the stored login for that exact
+site if it has not expired. Public reading never needs a login.

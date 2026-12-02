@@ -1,0 +1,80 @@
+---
+name: arksaw-docs-read
+description: Find and read the published docs, updates and media of any Arksaw project from the terminal with the arksaw-docs read commands (search, projects, docs ls, docs read), as plain text or JSON. Use when a task needs facts from another Arksaw project's documentation, when asked how a project or a kit feature works, to check what is already published before writing, or to look up a page, update or diagram by name.
+---
+
+# Reading Arksaw docs across projects
+
+The project's own AGENTS.md or CLAUDE.md wins wherever it disagrees with this skill.
+
+These commands only read. If you go on to edit docs in this project, finish with `npx arksaw-docs check` and fix every diagnostic it prints.
+
+## When to use it
+
+Use the read commands instead of guessing or browsing when the answer lives in a published Arksaw project: another project's design, a decision recorded in a research note, a flight test, the kit's own reference. They read what the site shows (the live build), not this checkout; for this project's unpublished pages, read the files in `docs/`.
+
+Public projects need no login and no token. A private project is visible only after `npx arksaw-docs login`; without it, it does not exist (`not found`), so do not log in just because a public read fails.
+
+## The commands
+
+```sh
+npx arksaw-docs search <words> [--project <slug>]   # matches across projects, best first
+npx arksaw-docs projects                            # every project, with its slug
+npx arksaw-docs project <slug>                      # description, docs, recent updates
+npx arksaw-docs docs ls <slug> [-l]                 # the page tree; -l adds summaries
+npx arksaw-docs docs read <slug> [<path>]           # a page's Markdown; no path: the docs home
+npx arksaw-docs updates <slug>                      # dated updates, newest first
+npx arksaw-docs updates read <slug> <update>        # one update's Markdown
+npx arksaw-docs media ls <slug>                     # images, videos, diagrams and where they are used
+npx arksaw-docs media history <slug> <kind>/<asset-slug>
+npx arksaw-docs api <path>                          # raw JSON of any read endpoint
+```
+
+Each listing ends its entries with the command that goes one level deeper, so copy the command rather than building it by hand. `docs ls` prints `<path>  <title>`: paste the path into `docs read`. `/` is the docs home; a path ending in `/` is a section that has its own page. `<command> --help` explains any command.
+
+## From a question to the right page
+
+Question: "how should alt text and captions be written for Arksaw docs images?"
+
+1. Search, with the words a page would use:
+
+   ```sh
+   npx arksaw-docs search alt text caption
+   ```
+
+   ```
+   2 results for "alt text caption"
+
+   1. Media (docs-kit, page format/media)
+      Write **alt text** and a caption for every image and video...
+      arksaw-docs docs read docs-kit format/media
+   ...
+   ```
+
+2. Run the command under the best result. It prints the page's Markdown as written, front matter included; its headings tell you where the answer is.
+
+3. If the search finds nothing useful, browse instead: `projects` for the slug, then `docs ls <slug> -l` to see every page with its summary, then `docs read` the one whose summary answers the question.
+
+Quote what the page says and name its project and path (`docs-kit`, `format/media`) so a reader can find it.
+
+## Structured output
+
+Add `--json` to any command for the API response instead of text, for example to pick fields with `jq`:
+
+```sh
+npx arksaw-docs search "battery sag" --json | jq -r '.results[] | "\(.project) \(.path)"'
+npx arksaw-docs docs ls docs-kit --json | jq -r '.pages[].path'
+```
+
+`docs read --json` includes the title, summary, headings, the previous and next pages and the page URL alongside `markdown`.
+
+## Sites and errors
+
+- The site is `https://projects.arksaw.com` unless `--site <url>` or `$ARKSAW_SITE` says otherwise. A stored login is sent only to the site it was made for.
+- Exit codes: `0` success, `1` the request failed (the message is on stderr), `2` a usage mistake.
+- `not found`: check the slug with `projects` and the path with `docs ls`; the error line names the command to run.
+- A `401` means the token sent is bad: `npx arksaw-docs logout` reads public projects without it, `npx arksaw-docs login` renews it. If `$ARKSAW_TOKEN` is set, it is the token being sent.
+
+## Reference
+
+The read commands are documented in the docs-kit repository (`Arksaw/arksaw-docs-kit`) at `docs/cli.md`, published at https://projects.arksaw.com/projects/docs-kit/docs/cli once the kit's own docs are published. The repository copy always exists.

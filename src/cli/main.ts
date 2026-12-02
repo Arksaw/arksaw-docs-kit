@@ -9,6 +9,8 @@ import { migrateCommand } from './migrate';
 import { newCommand } from './new';
 import { buildCommand, serveCommand } from './preview';
 import { publishCommand } from './publish';
+import { readArgv, readCommand } from './read';
+import { readCommands } from '../client';
 
 declare const __VERSION__: string | undefined;
 
@@ -20,6 +22,15 @@ function int(value: string): number {
 
 /** Run the CLI with `argv` (without "node" and the script). Returns the exit code. */
 export async function runCli(argv: string[], ctx: Context = defaultContext()): Promise<number> {
+  const read = readArgv(argv);
+  if (read) {
+    try {
+      return await readCommand(ctx, read);
+    } catch (err) {
+      ctx.err(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+      return err instanceof CliError ? err.exitCode : 1;
+    }
+  }
   let code = 0;
   const program = new Command('arksaw-docs');
   program
@@ -29,7 +40,13 @@ export async function runCli(argv: string[], ctx: Context = defaultContext()): P
     .option('--site <url>', 'site URL (default: $ARKSAW_SITE or https://projects.arksaw.com)')
     .exitOverride()
     .configureOutput({ writeOut: (s) => ctx.out(s), writeErr: (s) => ctx.err(s) })
-    .showHelpAfterError();
+    .showHelpAfterError()
+    .addHelpText(
+      'after',
+      `\nRead commands (published docs across projects; public projects need no login):\n${readCommands
+        .map((c) => `  ${c.usage.replace(/ \[--json\]$/, '')}`)
+        .join('\n')}\nEach takes --json and --site <url>; "arksaw-docs <command> --help" explains one.\n`,
+    );
 
   const root = () => projectRoot(ctx, program.opts<{ dir: string }>().dir);
   const site = () => siteUrl(ctx, program.opts<{ site?: string }>().site);
@@ -104,7 +121,10 @@ export async function runCli(argv: string[], ctx: Context = defaultContext()): P
       code = await publishCommand(ctx, root(), site(), o);
     });
 
-  const media = program.command('media').description('large media stored on the site');
+  const media = program
+    .command('media')
+    .description('large media stored on the site')
+    .addHelpText('after', '\nRead commands: media ls <slug> [--orphaned], media history <slug> <kind>/<asset-slug>\n');
   media
     .command('push')
     .description('upload a media file, write its .ref pointer and git-ignore the original')

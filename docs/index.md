@@ -8,7 +8,7 @@ docs-kit is the shared documentation toolkit for Arksaw projects. Each project k
 
 It is one package, `@arksaw/docs-kit`, used three ways:
 
-- **The `arksaw-docs` CLI**, run in a project repository: `check`, `serve`, `build`, `new`, `migrate`, `login`, `publish` and `media push`. See the [CLI reference](cli.md).
+- **The `arksaw-docs` CLI**, run in a project repository: `check`, `serve`, `build`, `new`, `migrate`, `login`, `publish` and `media push`, and the read commands (`search`, `docs ls`, `docs read` and more) for the published docs of every project. See the [CLI reference](cli.md).
 - **A shared GitHub action** that checks the docs on every push and pull request and publishes them from the default branch. See [GitHub action](github-action.md).
 - **A library** that arksaw-site imports to compile bundles. See [Library](library.md).
 

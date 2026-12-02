@@ -5,8 +5,9 @@ const { version } = JSON.parse(readFileSync('package.json', 'utf8')) as { versio
 
 export default defineConfig([
   {
-    // The library: CommonJS and ESM, each with its own type declarations.
-    entry: { index: 'src/index.ts' },
+    // The library, and the browser-safe read client (@arksaw/docs-kit/client, which imports
+    // nothing outside src/client): CommonJS and ESM, each with its own type declarations.
+    entry: { index: 'src/index.ts', client: 'src/client/index.ts' },
     format: ['cjs', 'esm'],
     dts: true,
     target: 'node24',

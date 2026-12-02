@@ -145,11 +145,42 @@ Uploads an image or video to the site and writes the [pointer](format/media.md#p
 - While the site verifies a finished upload it may answer "in progress"; the command waits and asks again. It writes the pointer only when the site returns a valid asset id.
 - It writes `<file>.ref`, and adds the original to the repository's `.gitignore` unless git already ignores it. If the original was already committed, it tells you to `git rm --cached` it.
 
+## Reading published docs
+
+```sh
+arksaw-docs search <query> [--project <slug>] [--limit <n>]
+arksaw-docs projects [--tag <tag>]
+arksaw-docs project <slug>
+arksaw-docs docs ls <slug> [--long]
+arksaw-docs docs read <slug> [<path>]
+arksaw-docs updates <slug> [--limit <n>] [--cursor <cursor>]
+arksaw-docs updates read <slug> <update>
+arksaw-docs media ls <slug> [--orphaned]
+arksaw-docs media history <slug> <kind>/<asset-slug>
+arksaw-docs api <path>
+```
+
+These read what the site publishes, for every project, from any folder: no `arksaw.yaml` is needed. Public projects need no login. A private project is visible only with a token, and is otherwise reported as not found. The token is `$ARKSAW_TOKEN` when set, else the stored login for that exact site when there is one and it has not expired; a login is never sent to another site.
+
+Every command takes `--json`, which prints the API response instead of text, `--site <url>`, and `--help`. The text output is plain and stable, for people and for language models: no colour unless standard output is a terminal (and `NO_COLOR` is unset), no wrapping unless it is a terminal, and every listing names the command that goes one level deeper.
+
+- `search` prints one block per result: number, title, project and path, the snippet with the match in `**…**`, and the command that reads it. Several words need no quotes.
+- `docs ls` prints the page tree, one `<path>  <title>` line per page. `/` is the docs home; a path ending in `/` is a section with its own page; `--long` adds each summary. Pages outside the navigation are listed after it.
+- `docs read` prints the page's Markdown source exactly as written, front matter included. The path may be written as `format/media`, `/format/media/`, `format/media.md` or `format/media#heading`; a page URL on the site works in place of the slug and path.
+- `updates` lists dated updates newest first and prints the command for the next page when there are more; `updates read` prints one update's Markdown.
+- `media ls` lists media items as `<kind>/<asset-slug>` with their version count and where they are shown, orphaned items included (`--orphaned` for those only); `media history` prints each version with its commit, usages and file.
+- `api` prints the JSON of any read endpoint, for example `arksaw-docs api /tags`; the path stays on the site.
+
+A failed request prints the site's message on standard error, with the command to list what does exist after a `not found`, and exits 1. A `401` means the token sent is invalid or expired: the message says whether it came from `$ARKSAW_TOKEN` or the stored login, and that `logout` reads public projects without it while `login` renews it.
+
+The same commands run in the site's browser terminal, from [`@arksaw/docs-kit/client`](library.md#read-client).
+
 ## Environment
 
 | Variable | Used by |
 | --- | --- |
 | `ARKSAW_SITE` | The site URL, when `--site` is not given. |
-| `ARKSAW_TOKEN` | A token for `publish` and `media push`, when `--token` is not given. |
+| `ARKSAW_TOKEN` | A token for `publish` and `media push`, when `--token` is not given, and for the read commands. |
+| `NO_COLOR` | The read commands print no colour, even to a terminal. |
 | `GITHUB_ACTIONS`, `ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN` | `publish` inside GitHub Actions, for the OIDC token. |
 | `GITHUB_SHA`, `GITHUB_REF` | `publish`: the commit and ref to label the build with. |

@@ -1,0 +1,624 @@
+// The read client and read commands (CONTRACT.md section 9): argument parsing, formatting, every
+// command against a fake read API, the binary's site and token handling, and the browser bundle.
+
+import path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { build } from 'esbuild';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { saveCredential } from '../src/cli/api';
+import type { Context } from '../src/cli/context';
+import { runCli } from '../src/cli/main';
+import { readArgv } from '../src/cli/read';
+import { parseArgs, UsageError, type CommandSpec } from '../src/client/args';
+import { normalisePagePath, wrap } from '../src/client/commands';
+import { ApiError, apiPath, createClient, isReadCommand, readCommands, runReadCommand, type CommandIo } from '../src/client';
+import { FakeReadSite } from './fake-read-site';
+import { tempDir } from './helpers';
+
+const repo = path.resolve(__dirname, '..');
+
+let site: FakeReadSite;
+let other: FakeReadSite;
+beforeAll(async () => {
+  process.env.HOME = await tempDir('docs-kit-read-home-');
+  site = new FakeReadSite();
+  other = new FakeReadSite();
+  await Promise.all([site.start(), other.start()]);
+});
+afterAll(async () => {
+  await Promise.all([site.stop(), other.stop()]);
+});
+beforeEach(async () => {
+  site.requests = [];
+  other.requests = [];
+  site.html = null;
+  await saveCredential(site.url, null);
+  await saveCredential(other.url, null);
+});
+
+interface Io extends CommandIo {
+  out: string;
+  err: string;
+}
+
+function io(extra: Partial<CommandIo> = {}, token?: string): Io {
+  const x: Io = {
+    client: createClient({ baseUrl: site.url, ...(token ? { token } : {}) }),
+    out: '',
+    err: '',
+    stdout: (t) => {
+      x.out += t;
+    },
+    stderr: (t) => {
+      x.err += t;
+    },
+    ...extra,
+  };
+  return x;
+}
+
+async function run(argv: string[], extra: Partial<CommandIo> = {}, token?: string) {
+  const x = io(extra, token);
+  const code = await runReadCommand(argv, x);
+  return { code, out: x.out, err: x.err };
+}
+
+interface Captured extends Context {
+  stdout: string;
+  stderr: string;
+}
+
+function ctx(env: NodeJS.ProcessEnv = {}): Captured {
+  const c: Captured = {
+    cwd: '/',
+    env: { ARKSAW_SITE: site.url, ...env },
+    stdout: '',
+    stderr: '',
+    out: (t) => {
+      c.stdout += t;
+    },
+    err: (t) => {
+      c.stderr += t;
+    },
+    tty: false,
+    fetch: globalThis.fetch.bind(globalThis),
+    sleep: async () => {},
+  };
+  return c;
+}
+
+const later = () => new Date(Date.now() + 3600_000).toISOString();
+
+// ---------------------------------------------------------------- parsing
+
+describe('argument parsing', () => {
+  const spec: CommandSpec = {
+    name: 't',
+    summary: 's',
+    usage: 't',
+    arguments: [
+      { name: 'a', required: true, description: '' },
+      { name: 'rest', required: false, variadic: true, description: '' },
+    ],
+    options: [
+      { name: 'flag', short: 'f', description: '' },
+      { name: 'name', value: 'x', description: '' },
+      { name: 'n', value: 'n', int: { min: 1, max: 5 }, description: '' },
+    ],
+  };
+
+  it('reads flags, values, = values, short flags, -- and variadic arguments', () => {
+    expect(parseArgs(spec, ['one', '-f', '--name', 'v', 'two', 'three', '--n=3'])).toEqual({
+      args: { a: 'one', rest: 'two three' },
+      options: { flag: true, name: 'v', n: 3 },
+      help: false,
+    });
+    expect(parseArgs(spec, ['--', '--not-an-option', 'x']).args).toEqual({ a: '--not-an-option', rest: 'x' });
+    expect(parseArgs(spec, ['--name=a=b', 'x']).options.name).toBe('a=b');
+    expect(parseArgs(spec, ['--help']).help).toBe(true);
+  });
+
+  it('rejects unknown options, missing values and arguments, and bad numbers', () => {
+    expect(() => parseArgs(spec, ['x', '--nope'])).toThrow(new UsageError('unknown option --nope'));
+    expect(() => parseArgs(spec, ['x', '--name'])).toThrow(/needs a value/);
+    expect(() => parseArgs(spec, ['x', '--flag=1'])).toThrow(/takes no value/);
+    expect(() => parseArgs(spec, [])).toThrow(/missing <a>/);
+    expect(() => parseArgs(spec, ['x', '--n', '9'])).toThrow(/from 1 to 5/);
+    expect(() => parseArgs(spec, ['x', '--n', '1.5'])).toThrow(/whole number/);
+    const noRest = { ...spec, arguments: [spec.arguments[0]!] };
+    expect(() => parseArgs(noRest, ['x', 'y'])).toThrow(/unexpected argument "y"/);
+  });
+
+  it('every command spec is complete and every read command is recognised', () => {
+    expect(readCommands.map((c) => c.name)).toEqual([
+      'projects',
+      'project',
+      'docs ls',
+      'docs read',
+      'updates',
+      'updates read',
+      'search',
+      'media ls',
+      'media history',
+      'api',
+    ]);
+    for (const c of readCommands) {
+      expect(c.usage.startsWith(c.name), c.name).toBe(true);
+      expect(c.options.map((o) => o.name)).toEqual(expect.arrayContaining(['json', 'site']));
+      expect(isReadCommand([...c.name.split(' '), 'x'])).toBe(true);
+    }
+    expect(isReadCommand(['--json', 'projects'])).toBe(true);
+    expect(isReadCommand(['--site', 'https://x', 'search', 'y'])).toBe(true);
+    expect(isReadCommand(['docs'])).toBe(true);
+    for (const argv of [[], ['check'], ['media'], ['media', 'push', 'x'], ['--help'], ['help'], ['publish']]) {
+      expect(isReadCommand(argv), argv.join(' ')).toBe(false);
+    }
+  });
+
+  it('normalises page paths and wraps text', () => {
+    expect(['', '/', 'index', 'index.md', 'format/media', '/format/media/', 'format/media.md', 'format/media#alt', 'format/index.md', 'format/'].map(normalisePagePath)).toEqual([
+      '',
+      '',
+      '',
+      '',
+      'format/media',
+      'format/media',
+      'format/media',
+      'format/media',
+      'format',
+      'format',
+    ]);
+    expect(wrap('a  b\nc', undefined, '  ')).toEqual(['  a b c']);
+    expect(wrap('one two three four five six seven', 30, '    ')).toEqual(['    one two three four five', '    six seven']);
+  });
+
+  it('the binary finds read commands after its global options', () => {
+    expect(readArgv(['--dir', 'x', '--site', 'https://s', 'docs', 'ls', 'p'])).toEqual(['--site', 'https://s', 'docs', 'ls', 'p']);
+    expect(readArgv(['-d', 'x', 'search', 'q'])).toEqual(['search', 'q']);
+    expect(readArgv(['media', 'push', 'f'])).toBeNull();
+    expect(readArgv(['check'])).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- the client
+
+describe('client', () => {
+  it('builds every request under /api/v1 with query parameters', async () => {
+    const c = createClient({ baseUrl: `${site.url}/` });
+    expect(c.baseUrl).toBe(site.url);
+    expect((await c.session()).user).toBeNull();
+    await c.projects({ tag: 'tooling' });
+    await c.page('docs-kit', 'format/media', { format: 'html' });
+    expect(await c.pageSource('docs-kit', 'cli')).toContain('# CLI reference');
+    await c.updates('docs-kit', { limit: 2, cursor: '1' });
+    await c.search('alt text', { project: 'docs-kit', limit: 3 });
+    await c.media('docs-kit', { orphaned: 'exclude' });
+    await c.tags();
+    expect(site.requests.map((r) => r.path)).toEqual([
+      '/api/v1/session',
+      '/api/v1/projects?tag=tooling',
+      '/api/v1/projects/docs-kit/docs/page?path=format%2Fmedia&format=html',
+      '/api/v1/projects/docs-kit/docs/page?path=cli',
+      '/api/v1/projects/docs-kit/updates?limit=2&cursor=1',
+      '/api/v1/search?q=alt+text&project=docs-kit&limit=3',
+      '/api/v1/projects/docs-kit/media?orphaned=exclude',
+      '/api/v1/tags',
+    ]);
+    expect(site.requests[3]!.accept).toBe('text/markdown');
+    expect(site.requests.every((r) => r.auth === undefined)).toBe(true);
+  });
+
+  it('sends the token only when given one, and reads private projects with it', async () => {
+    const c = createClient({ baseUrl: site.url, token: 'arksaw_cli_good' });
+    expect((await c.projects()).projects.map((p) => p.slug)).toContain('secret');
+    expect(site.requests[0]!.auth).toBe('Bearer arksaw_cli_good');
+    await expect(createClient({ baseUrl: site.url }).project('secret')).rejects.toMatchObject({ status: 404, code: 'not_found' });
+  });
+
+  it('turns failures into ApiError: API errors, non-JSON, unreachable sites', async () => {
+    const bad = createClient({ baseUrl: site.url, token: 'arksaw_cli_bad' });
+    await expect(bad.projects()).rejects.toMatchObject({ status: 401, code: 'unauthenticated', message: 'the token is invalid or expired' });
+    site.html = 502;
+    await expect(createClient({ baseUrl: site.url }).projects()).rejects.toMatchObject({ status: 502, code: 'http_502' });
+    site.html = 200;
+    await expect(createClient({ baseUrl: site.url }).projects()).rejects.toMatchObject({ code: 'invalid_response', message: expect.stringContaining('text/html, not JSON') });
+    const down = createClient({ baseUrl: 'http://127.0.0.1:9' });
+    const err = await down.projects().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 0, code: 'network_error' });
+  });
+
+  it('keeps api paths on the site', () => {
+    expect(apiPath('/tags')).toBe('/api/v1/tags');
+    expect(apiPath('notes?limit=5')).toBe('/api/v1/notes?limit=5');
+    expect(apiPath('/api/v1/search?q=x')).toBe('/api/v1/search?q=x');
+    for (const bad of ['https://evil.example/api/v1/x', '//evil.example/x', '/projects/../../x', 'javascript:alert(1)', '/projects/%2E%2E/x']) {
+      expect(() => apiPath(bad), bad).toThrow(TypeError);
+    }
+  });
+});
+
+// ---------------------------------------------------------------- commands
+
+describe('read commands', () => {
+  it('projects lists each project with the next command, and filters by tag', async () => {
+    const r = await run(['projects']);
+    expect(r.code).toBe(0);
+    expect(r.out).toBe(
+      [
+        '2 projects',
+        '',
+        'docs-kit  Docs kit',
+        '  The shared documentation toolkit for Arksaw projects.',
+        '  tags: tooling; updated 2026-11-30',
+        '  arksaw-docs docs ls docs-kit',
+        '',
+        'quad  Quad',
+        '  A small FPV quad.',
+        '  tags: hardware; updated 2026-11-30',
+        '  no docs; arksaw-docs project quad',
+        '',
+      ].join('\n'),
+    );
+    expect((await run(['projects', '--tag', 'hardware'])).out).toMatch(/^1 project tagged hardware\n\nquad/);
+    expect((await run(['projects', '--tag', 'none'])).out).toBe('no projects tagged none\n');
+    // A token reveals private projects, marked as such.
+    expect((await run(['projects'], {}, 'arksaw_cli_good')).out).toContain('secret  Secret\n  A private project.\n  tags: tooling; updated 2026-11-30; private\n');
+  });
+
+  it('project shows docs, updates, related projects and orphaned media with commands', async () => {
+    const r = await run(['project', 'docs-kit']);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('Docs: 7 pages, commit 0123456, published 2026-11-30\n  list pages: arksaw-docs docs ls docs-kit\n  read home:  arksaw-docs docs read docs-kit\n');
+    expect(r.out).toContain('Recent updates:\n  2026-11-03  2026-11-03-update-3  Update 3\n');
+    expect(r.out).toContain('  read one: arksaw-docs updates read docs-kit <update>\n');
+    expect(r.out).toContain('Related projects:\n  quad  Quad\n');
+    expect(r.out).toContain('arksaw-docs media ls docs-kit --orphaned');
+    const quad = await run(['project', 'quad']);
+    expect(quad.out).toContain('Docs: none published\n\nUpdates: none\n');
+  });
+
+  it('docs ls prints a tree of pasteable paths; --long adds summaries', async () => {
+    const r = await run(['docs', 'ls', 'docs-kit']);
+    expect(r.code).toBe(0);
+    expect(r.out).toBe(
+      [
+        '7 pages, commit 0123456, published 2026-11-30',
+        'read a page: arksaw-docs docs read docs-kit <path>',
+        '',
+        '/  Docs kit',
+        '  cli  CLI reference',
+        '  format/  Format',
+        '    format/pages  Pages',
+        '    format/media  Media',
+        '  Notes:',
+        '    notes/first  First note',
+        '',
+        'Not in the navigation:',
+        '  hidden  Hidden',
+        '',
+      ].join('\n'),
+    );
+    const long = await run(['docs', 'ls', 'docs-kit', '-l']);
+    expect(long.out).toContain('    format/media  Media\n        Images, video and diagrams, with alt text and captions.\n');
+  });
+
+  it('docs read prints the Markdown as is, from forgiving paths and page URLs', async () => {
+    const r = await run(['docs', 'read', 'docs-kit', 'format/media']);
+    expect(r).toEqual({ code: 0, out: '---\nsummary: Images, video and diagrams, with alt text and captions.\n---\n# Media\n\nBody of format/media.\n', err: '' });
+    expect((await run(['docs', 'read', 'docs-kit'])).out).toContain('# Docs kit\n');
+    expect((await run(['docs', 'read', 'docs-kit', 'format/'])).out).toContain('# Format\n');
+    expect((await run(['docs', 'read', `${site.url}/projects/docs-kit/docs/format/pages`])).out).toContain('# Pages\n');
+    expect(site.requests.map((q) => q.path)).toContain('/api/v1/projects/docs-kit/docs/page?path=format%2Fmedia&format=markdown');
+  });
+
+  it('updates lists with a cursor command; updates read prints the Markdown', async () => {
+    const r = await run(['updates', 'docs-kit', '--limit', '2']);
+    expect(r.out).toBe(
+      [
+        'read one: arksaw-docs updates read docs-kit <update>',
+        '',
+        '2026-11-03  2026-11-03-update-3  Update 3',
+        '  Summary of update 3.',
+        '2026-11-02  2026-11-02-update-2  Update 2',
+        '  Summary of update 2.',
+        '',
+        'more: arksaw-docs updates docs-kit --limit 2 --cursor 2',
+        '',
+      ].join('\n'),
+    );
+    expect((await run(['updates', 'docs-kit', '--limit', '2', '--cursor', '2'])).out).not.toContain('more:');
+    expect(await run(['updates', 'read', 'docs-kit', '2026-11-01-update-1'])).toEqual({ code: 0, out: '# Update 1\n\nText 1.\n', err: '' });
+  });
+
+  it('search prints one block per result with the exact command to read it', async () => {
+    const r = await run(['search', 'alt', 'text']);
+    expect(r.out).toBe(
+      [
+        '3 results for "alt text"',
+        '',
+        '1. Media (docs-kit, page format/media)',
+        '   Write **alt text** and a caption for every image.',
+        '   arksaw-docs docs read docs-kit format/media',
+        '',
+        '2. Docs kit (docs-kit, page /)',
+        '   The kit checks **alt text**.',
+        '   arksaw-docs docs read docs-kit',
+        '',
+        '3. Update 3 (docs-kit, update 2026-11-03-update-3)',
+        "   Added **alt text** checks; it's done.",
+        '   arksaw-docs updates read docs-kit 2026-11-03-update-3',
+        '',
+      ].join('\n'),
+    );
+    expect(site.requests.at(-1)!.path).toBe('/api/v1/search?q=alt+text');
+    expect((await run(['search', 'nothing'])).out).toBe('no results for "nothing"\n');
+    await run(['search', 'x', '--project', 'docs-kit', '--limit', '1']);
+    expect(site.requests.at(-1)!.path).toBe('/api/v1/search?q=x&project=docs-kit&limit=1');
+  });
+
+  it('media ls and media history', async () => {
+    const ls = await run(['media', 'ls', 'docs-kit']);
+    expect(ls.out).toBe(
+      [
+        'history of one: arksaw-docs media history docs-kit <kind>/<asset-slug>',
+        '',
+        'image/wiring  2 versions',
+        '  on: page format/media',
+        'mermaid/old-flow  1 version, orphaned since 2026-11-20',
+        '  last on: update 2026-11-01-update-1',
+        '',
+      ].join('\n'),
+    );
+    expect((await run(['media', 'ls', 'docs-kit', '--orphaned'])).out).not.toContain('image/wiring');
+    expect(site.requests.at(-1)!.path).toBe('/api/v1/projects/docs-kit/media?orphaned=only');
+    const h = await run(['media', 'history', 'docs-kit', 'image/wiring']);
+    expect(h.out).toContain('image/wiring  2 versions\n');
+    expect(h.out).toContain('v2  2026-11-30  commit 0123456  sha256 abababababab\n  page format/media: alt "The wiring", caption "How it connects"\n');
+    expect(h.out).toContain('v1  2026-11-01  commit fffffff');
+    expect((await run(['media', 'history', 'docs-kit', 'mermaid/old-flow'])).out).toContain('  content:\n    graph TD\n      A-->B\n');
+    expect((await run(['media', 'history', 'docs-kit', 'wiring'])).code).toBe(2);
+    expect((await run(['media', 'history', 'docs-kit', 'photo/wiring'])).code).toBe(2);
+  });
+
+  it('api prints any endpoint as JSON and refuses other origins', async () => {
+    const r = await run(['api', '/tags']);
+    expect(JSON.parse(r.out)).toEqual({ tags: [{ tag: 'tooling', projects: 1, notes: 0 }] });
+    const evil = await run(['api', 'https://evil.example/api/v1/tags']);
+    expect(evil.code).toBe(2);
+    expect(evil.err).toContain('give a path on the site');
+  });
+
+  it('--json prints the API response of every command', async () => {
+    const cases: [string[], string][] = [
+      [['projects'], '/api/v1/projects'],
+      [['project', 'docs-kit'], '/api/v1/projects/docs-kit'],
+      [['docs', 'ls', 'docs-kit'], '/api/v1/projects/docs-kit/docs'],
+      [['docs', 'read', 'docs-kit', 'cli'], '/api/v1/projects/docs-kit/docs/page?path=cli&format=markdown'],
+      [['updates', 'docs-kit'], '/api/v1/projects/docs-kit/updates'],
+      [['updates', 'read', 'docs-kit', '2026-11-01-update-1'], '/api/v1/projects/docs-kit/updates/2026-11-01-update-1'],
+      [['search', 'alt'], '/api/v1/search?q=alt'],
+      [['media', 'ls', 'docs-kit'], '/api/v1/projects/docs-kit/media'],
+      [['media', 'history', 'docs-kit', 'image/wiring'], '/api/v1/projects/docs-kit/media/image/wiring'],
+      [['api', '/session'], '/api/v1/session'],
+    ];
+    for (const [argv, endpoint] of cases) {
+      const r = await run([...argv, '--json']);
+      expect(r.code, argv.join(' ')).toBe(0);
+      const direct = await (await fetch(`${site.url}${endpoint}`)).json();
+      expect(JSON.parse(r.out), argv.join(' ')).toEqual(direct);
+      expect(r.out.endsWith('}\n')).toBe(true);
+    }
+    // --json may come first, as in the browser terminal.
+    expect(JSON.parse((await run(['--json', 'projects'])).out).projects).toHaveLength(2);
+  });
+
+  it('prints help for each command and for the group, exit 0; bad usage exits 2', async () => {
+    for (const c of readCommands) {
+      const r = await run([...c.name.split(' '), '--help']);
+      expect(r.code, c.name).toBe(0);
+      expect(r.out.startsWith(`usage: arksaw-docs ${c.usage}\n`), c.name).toBe(true);
+      expect(r.out).toContain('--json');
+    }
+    const group = await run(['help']);
+    expect(group.code).toBe(0);
+    for (const c of readCommands) expect(group.out).toContain(c.summary);
+    expect((await run(['help', 'search'])).out).toContain('usage: arksaw-docs search <query>');
+    expect((await run(['docs', '--help'])).out).toContain('usage: arksaw-docs docs <command>');
+    expect((await run(['docs'])).code).toBe(2);
+    const unknown = await run(['frobnicate']);
+    expect(unknown.code).toBe(2);
+    expect(unknown.err).toContain('unknown command "frobnicate"');
+    const bad = await run(['docs', 'ls']);
+    expect(bad).toMatchObject({ code: 2, out: '' });
+    expect(bad.err).toBe('error: missing <slug>\nusage: arksaw-docs docs ls <slug> [--long] [--json]\nhelp: arksaw-docs docs ls --help\n');
+    expect((await run(['search', 'x', '--limit', '500'])).code).toBe(2);
+    expect((await run(['projects', '--site', 'ftp://x'])).code).toBe(2);
+    expect(site.requests).toEqual([]);
+  });
+
+  it('says CLI-only commands need the installed CLI', async () => {
+    for (const argv of [['check'], ['publish'], ['media', 'push', 'x.mp4'], ['login']]) {
+      const r = await run(argv);
+      expect(r.code).toBe(1);
+      expect(r.err.split('\n').filter(Boolean)).toHaveLength(1);
+      expect(r.err).toContain('needs the installed CLI');
+    }
+  });
+
+  it('reports 404, 401, network failure and non-JSON on stderr with exit 1', async () => {
+    const missing = await run(['docs', 'read', 'docs-kit', 'nope']);
+    expect(missing).toEqual({ code: 1, out: '', err: 'error: page nope not found\nlist pages: arksaw-docs docs ls docs-kit\n' });
+    expect((await run(['project', 'nope'])).err).toBe('error: project nope not found\nlist projects: arksaw-docs projects\n');
+    expect((await run(['updates', 'read', 'docs-kit', 'nope'])).err).toContain('list updates: arksaw-docs updates docs-kit');
+    expect((await run(['media', 'history', 'docs-kit', 'image/nope'])).err).toContain('list media: arksaw-docs media ls docs-kit');
+    const unauth = await run(['projects'], {}, 'arksaw_cli_bad');
+    expect(unauth).toMatchObject({ code: 1, out: '' });
+    expect(unauth.err).toBe('error: the token is invalid or expired\nthe site refused the token sent with the request (invalid or expired)\n');
+    const down = await run(['projects'], { client: createClient({ baseUrl: 'http://127.0.0.1:9' }) });
+    expect(down.code).toBe(1);
+    expect(down.err).toMatch(/^error: cannot reach http:\/\/127\.0\.0\.1:9/);
+    site.html = 200;
+    const html = await run(['projects']);
+    expect(html.code).toBe(1);
+    expect(html.err).toContain('answered with text/html, not JSON');
+    const odd = await run(['projects'], { client: { ...createClient({ baseUrl: site.url }), projects: async () => [] as never } });
+    expect(odd.code).toBe(1);
+    expect(odd.err).toMatch(/answered in a shape this version does not read \(.+\); --json shows the response\n$/);
+    site.html = 503;
+    expect((await run(['projects'])).err).toBe('error: 503 Service Unavailable\n');
+    site.html = null;
+    expect((await run(['search', ' '])).err).toBe('error: q is empty\n');
+  });
+
+  it('--site switches site through connect, and suggested commands keep it', async () => {
+    const connected: string[] = [];
+    const r = await run(['docs', 'ls', 'docs-kit', '--site', other.url], {
+      connect: (s) => {
+        connected.push(s);
+        return createClient({ baseUrl: s });
+      },
+    });
+    expect(connected).toEqual([other.url]);
+    expect(site.requests).toEqual([]);
+    expect(other.requests).toHaveLength(1);
+    expect(r.out).toContain(`read a page: arksaw-docs docs read docs-kit <path> --site ${other.url}\n`);
+    // Without connect: a client for that site with no token.
+    await run(['projects', '--site', other.url], {}, 'arksaw_cli_good');
+    expect(other.requests.at(-1)!.auth).toBeUndefined();
+  });
+
+  it('colours and wraps only when told to, and takes another program name', async () => {
+    const plain = await run(['search', 'alt']);
+    expect(plain.out).not.toContain('\x1b[');
+    const fancy = await run(['search', 'alt'], { color: true, columns: 30, program: '' });
+    expect(fancy.out).toContain('\x1b[1m1. Media\x1b[22m');
+    expect(fancy.out).toContain('   Write **alt text** and a\n   caption for every image.\n   docs read docs-kit format/media\n');
+  });
+});
+
+// ---------------------------------------------------------------- the binary
+
+describe('arksaw-docs read commands', () => {
+  it('reads a public project with no login and no token, from $ARKSAW_SITE', async () => {
+    const c = ctx();
+    expect(await runCli(['docs', 'read', 'docs-kit', 'cli'], c)).toBe(0);
+    expect(c.stdout).toContain('# CLI reference\n');
+    expect(c.stderr).toBe('');
+    expect(site.requests[0]!.auth).toBeUndefined();
+    expect(site.requests[0]!.userAgent).toMatch(/^arksaw-docs\//);
+  });
+
+  it('takes the site from the global or the command --site', async () => {
+    const a = ctx({ ARKSAW_SITE: 'https://unused.invalid' });
+    expect(await runCli(['--site', site.url, 'projects', '--json'], a)).toBe(0);
+    expect(JSON.parse(a.stdout).projects).toHaveLength(2);
+    const b = ctx();
+    expect(await runCli(['projects', '--site', other.url], b)).toBe(0);
+    expect(other.requests).toHaveLength(1);
+    expect(b.stdout).toContain(`arksaw-docs docs ls docs-kit --site ${other.url}`);
+    expect(await runCli(['projects', '--site', 'http://example.com'], ctx())).toBe(1);
+  });
+
+  it('uses the stored login for its own site only, and $ARKSAW_TOKEN when set', async () => {
+    await saveCredential(site.url, { access_token: 'arksaw_cli_good', token_type: 'Bearer', expires_at: later() });
+    const c = ctx();
+    expect(await runCli(['project', 'secret'], c)).toBe(0);
+    expect(site.requests.at(-1)!.auth).toBe('Bearer arksaw_cli_good');
+    // Another site never receives that token.
+    expect(await runCli(['projects', '--site', other.url], ctx())).toBe(0);
+    expect(other.requests.at(-1)!.auth).toBeUndefined();
+    expect(await runCli(['--site', other.url, 'search', 'alt'], ctx())).toBe(0);
+    expect(other.requests.at(-1)!.auth).toBeUndefined();
+    // The environment token wins.
+    await runCli(['projects'], ctx({ ARKSAW_TOKEN: 'arksaw_cli_env' }));
+    expect(site.requests.at(-1)!.auth).toBe('Bearer arksaw_cli_env');
+  });
+
+  it('on 401 says the stored token is bad and how to fix it', async () => {
+    await saveCredential(site.url, { access_token: 'arksaw_cli_revoked', token_type: 'Bearer', expires_at: later() });
+    const c = ctx();
+    expect(await runCli(['projects'], c)).toBe(1);
+    expect(c.stderr).toBe(
+      `error: the token is invalid or expired\nthe stored login for ${site.url} is invalid or expired: run "arksaw-docs logout" to read public projects without it, or "arksaw-docs login" to renew it\n`,
+    );
+    expect(await runCli(['logout'], ctx())).toBe(0);
+    expect(await runCli(['projects'], ctx())).toBe(0);
+    const env = ctx({ ARKSAW_TOKEN: 'arksaw_cli_nope' });
+    expect(await runCli(['projects'], env)).toBe(1);
+    expect(env.stderr).toContain('ARKSAW_TOKEN is invalid or expired');
+  });
+
+  it('does not send an expired login, and says so when a project is not found', async () => {
+    await saveCredential(site.url, { access_token: 'arksaw_cli_good', token_type: 'Bearer', expires_at: new Date(Date.now() - 1000).toISOString() });
+    const c = ctx();
+    expect(await runCli(['project', 'secret'], c)).toBe(1);
+    expect(site.requests.at(-1)!.auth).toBeUndefined();
+    expect(c.stderr).toContain('your login to');
+    expect(c.stderr).toContain('has expired');
+    expect(await runCli(['project', 'docs-kit'], ctx())).toBe(0);
+  });
+
+  it('exit codes: 0 ok, 1 failed request or unreachable site, 2 usage', async () => {
+    expect(await runCli(['search', 'alt'], ctx())).toBe(0);
+    expect(await runCli(['docs', 'read', 'docs-kit', 'missing'], ctx())).toBe(1);
+    const down = ctx({ ARKSAW_SITE: 'http://127.0.0.1:9' });
+    expect(await runCli(['projects'], down)).toBe(1);
+    expect(down.stderr).toMatch(/^error: cannot reach http:\/\/127\.0\.0\.1:9/);
+    expect(await runCli(['docs', 'ls'], ctx())).toBe(2);
+    expect(await runCli(['search', '--bogus', 'x'], ctx())).toBe(2);
+    expect(await runCli(['docs', 'ls', '--help'], ctx())).toBe(0);
+  });
+
+  it('lists the read commands in the main help, and keeps media push on commander', async () => {
+    const c = ctx();
+    expect(await runCli(['--help'], c)).toBe(0);
+    expect(c.stdout).toContain('Read commands');
+    for (const cmd of readCommands) expect(c.stdout).toContain(cmd.usage.replace(/ \[--json\]$/, ''));
+    const m = ctx();
+    expect(await runCli(['media', '--help'], m)).toBe(0);
+    expect(m.stdout).toContain('push');
+    expect(m.stdout).toContain('media ls <slug>');
+  });
+});
+
+// ---------------------------------------------------------------- the browser bundle
+
+describe('browser bundle', () => {
+  it('bundles @arksaw/docs-kit/client for the browser with no Node built-in, small', async () => {
+    const imported: string[] = [];
+    const result = await build({
+      entryPoints: [path.join(repo, 'src/client/index.ts')],
+      bundle: true,
+      platform: 'browser',
+      format: 'esm',
+      target: 'es2022',
+      minify: true,
+      write: false,
+      logLevel: 'silent',
+      plugins: [
+        {
+          name: 'no-node',
+          setup(b) {
+            b.onResolve({ filter: /.*/ }, (args) => {
+              if (args.kind !== 'entry-point') imported.push(args.path);
+              if (args.path.startsWith('node:') || /^(fs|path|os|child_process|http|https|crypto|stream|url|util|zlib|net|tls|process|buffer)(\/|$)/.test(args.path)) {
+                return { errors: [{ text: `Node built-in ${args.path} imported from ${args.importer}` }] };
+              }
+              return undefined;
+            });
+          },
+        },
+      ],
+    });
+    expect(result.errors).toEqual([]);
+    // Only the client's own files: no commander, no compiler, no dependencies.
+    expect(imported.every((p) => p.startsWith('./'))).toBe(true);
+    const code = result.outputFiles[0]!.text;
+    expect(code).not.toMatch(/\bprocess\.|\brequire\(|\bBuffer\b|__dirname/);
+    const size = Buffer.byteLength(code);
+    const gz = gzipSync(code).length;
+    console.log(`client browser bundle: ${size} bytes minified, ${gz} bytes gzipped`);
+    expect(size).toBeLessThan(25_000);
+  });
+});

@@ -3,7 +3,10 @@
 The shared documentation toolkit for Arksaw projects. One compiler, used three ways:
 
 - **As a CLI** (`arksaw-docs`) in each project repo: start docs (`init`), check, preview, scaffold,
-  migrate and publish docs, upload large media, and install Claude Code skills (`skills`).
+  migrate and publish docs, upload large media, and install Claude Code skills (`skills`); and,
+  anywhere, read the published docs of every project (`search`, `docs ls`, `docs read`, ...).
+- **As a browser-safe client** (`@arksaw/docs-kit/client`) for the site's read API, with the same
+  read commands, so the site's browser terminal runs exactly what the CLI runs.
 - **As a shared GitHub action** (`action.yml`) that checks docs on every push and pull request and
   publishes them from the default branch with the job's GitHub OIDC token.
 - **As a library** (`@arksaw/docs-kit`) that [arksaw-site](https://github.com/Arksaw/arksaw-site)
@@ -45,8 +48,16 @@ npx arksaw-docs migrate                          # once, for docs written for th
 npx arksaw-docs login && npx arksaw-docs publish # from a laptop; CI uses the action instead
 ```
 
+Reading published docs needs no login for public projects:
+
+```sh
+npx arksaw-docs search "battery sag"             # matches across projects, each with the command to read it
+npx arksaw-docs docs ls docs-kit                 # a project's page tree
+npx arksaw-docs docs read docs-kit format/media  # a page's Markdown; add --json for the API response
+```
+
 The docs workflow a project uses is written by `init` and shown in
-[`docs/github-action.md`](docs/github-action.md). The six shipped skills and how installed copies
+[`docs/github-action.md`](docs/github-action.md). The seven shipped skills and how installed copies
 are tracked are described in [`docs/skills.md`](docs/skills.md). GitHub Actions setup, including the permissions the calling job needs and the repository setting
 that lets other Arksaw repositories use this private action, is in
 [`docs/github-action.md`](docs/github-action.md).
@@ -72,6 +83,7 @@ Layout:
 
 ```
 src/index.ts          library entry: compileProject, renderHtml, contentCss, FORMAT_VERSION
+src/client/           @arksaw/docs-kit/client: read API client and read commands (browser-safe)
 src/compiler/         manifest, front matter, Markdown and directives, media, SVG sanitiser
 src/schema/           _section.yaml schemas and the shared presets
 src/site/             the static preview site used by serve and build

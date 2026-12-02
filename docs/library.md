@@ -1,6 +1,6 @@
 ---
 nav_order: 5
-summary: "The library API arksaw-site uses: compileProject, renderHtml and contentCss."
+summary: "The library API arksaw-site uses: compileProject, renderHtml and contentCss; and the browser-safe read client."
 ---
 
 # Library
@@ -56,3 +56,24 @@ Everything else in the HTML is final and safe to serve as it is: raw HTML in the
 `contentCss` styles everything inside an element with class `ak-content`, the wrapper the host puts around page HTML. All its classes start with `ak-`. It reads these custom properties, which the host defines for light and dark: `--ak-fg`, `--ak-bg`, `--ak-muted`, `--ak-border`, `--ak-accent`, `--ak-code-bg`, `--ak-font-body`, `--ak-font-mono`. Other colours, such as callouts and code highlighting, are mixed from them, so they follow the host's theme.
 
 Inlined diagrams switch on the system theme, and also on a `data-theme="light"` or `data-theme="dark"` attribute on the root element, so a host whose theme toggle sets that attribute gets diagrams that follow it.
+
+## Read client
+
+`@arksaw/docs-kit/client` is a second entry point, for the site's read API (`CONTRACT.md` section 9). It runs in a browser as well as in Node: it uses only `fetch`, imports nothing else, and is about 20 KB minified (7 KB gzipped).
+
+```ts
+import { createClient, runReadCommand, isReadCommand } from '@arksaw/docs-kit/client';
+
+const client = createClient({ baseUrl: 'https://projects.arksaw.com' }); // token: a CLI token, optional
+const { results } = await client.search('battery sag');
+const page = await client.page('docs-kit', 'format/media', { format: 'markdown' });
+
+// A terminal: the same read commands as the arksaw-docs binary.
+if (isReadCommand(argv)) {
+  const code = await runReadCommand(argv, { client, stdout: write, stderr: write, columns: 80, color: true });
+}
+```
+
+The client has one method per read endpoint (`projects`, `project`, `docs`, `page`, `pageSource`, `updates`, `update`, `notes`, `note`, `tags`, `tag`, `search`, `media`, `mediaItem`, `mediaAsset`, `session`, `openapi`) and `get(path)` for any other. A failed request rejects with an `ApiError` carrying `status` (0 when the site could not be reached), `code` (the API's `error`, or `network_error`, `invalid_response`) and the API's `message`.
+
+`runReadCommand(argv, io)` parses the arguments itself (no commander), writes through `io.stdout` and `io.stderr`, and returns the exit code: 0, 1 for a failed request, 2 for bad usage. `readCommands` describes every command, for completion or help. Other `arksaw-docs` commands, such as `check` or `publish`, print one line saying they need the installed CLI.

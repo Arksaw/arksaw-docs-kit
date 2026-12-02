@@ -1,7 +1,7 @@
 // Smoke tests against the built package in dist/, the way consumers load it.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { makeProject, MANIFEST } from './helpers';
@@ -69,10 +69,10 @@ describe('built package', () => {
   it('packs the skills into the published package', () => {
     const out = execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: repo, encoding: 'utf8' });
     const files = (JSON.parse(out) as { files: { path: string }[] }[])[0]!.files.map((f) => f.path).sort();
-    for (const name of ['ci', 'media', 'review', 'setup', 'update', 'write']) {
+    for (const name of ['ci', 'media', 'read', 'review', 'setup', 'update', 'write']) {
       expect(files).toContain(`skills/arksaw-docs-${name}/SKILL.md`);
     }
-    expect(files).toEqual(expect.arrayContaining(['action.yml', 'dist/cli.cjs', 'dist/index.cjs', 'package.json']));
+    expect(files).toEqual(expect.arrayContaining(['action.yml', 'dist/cli.cjs', 'dist/index.cjs', 'dist/client.cjs', 'dist/client.mjs', 'dist/client.d.ts', 'package.json']));
     expect(files.some((f) => f.startsWith('src/') || f.startsWith('test/'))).toBe(false);
   });
 
@@ -81,6 +81,19 @@ describe('built package', () => {
     node([path.join(repo, 'dist/cli.cjs'), 'skills', 'install'], root);
     expect(existsSync(path.join(root, '.claude/skills/arksaw-docs-write/SKILL.md'))).toBe(true);
     expect(node([path.join(repo, 'dist/cli.cjs'), 'skills', 'list'], root)).toMatch(/arksaw-docs-write\s+current/);
+  });
+
+  it('loads @arksaw/docs-kit/client with require() and import, with declarations', () => {
+    const names = 'ApiError,apiPath,createClient,isReadCommand,normaliseSite,readCommands,runReadCommand';
+    const cjs = node(['--no-experimental-require-module', '-e', `console.log(Object.keys(require('@arksaw/docs-kit/client')).sort().join(','))`]);
+    expect(cjs.trim()).toBe(names);
+    const esm = node(['--input-type=module', '-e', `import * as c from '@arksaw/docs-kit/client'; console.log(Object.keys(c).sort().join(','), c.isReadCommand(['docs', 'ls', 'x']))`]);
+    expect(esm.trim()).toBe(`${names} true`);
+    for (const f of ['dist/client.d.ts', 'dist/client.d.mts', 'dist/client.cjs', 'dist/client.mjs']) expect(existsSync(path.join(repo, f))).toBe(true);
+    // The client is self-contained: it imports nothing, so a browser bundler needs no Node shims.
+    for (const f of ['dist/client.cjs', 'dist/client.mjs']) {
+      expect(readFileSync(path.join(repo, f), 'utf8')).not.toMatch(/\brequire\(|^import .* from|\bprocess\./m);
+    }
   });
 
   it('runs the bin', async () => {
