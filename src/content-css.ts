@@ -60,10 +60,15 @@ export const contentCss = String.raw`
 .ak-content .ak-figure figcaption, .ak-content .ak-gallery > figcaption { color: var(--ak-muted); font-size: 0.88rem; margin-top: 0.6em; text-align: center; }
 .ak-content .ak-photo img { display: block; max-width: 100%; height: auto; margin: 0 auto; border-radius: 6px; }
 .ak-content .ak-video video { display: block; width: 100%; height: auto; border-radius: 6px; background: #000; }
-.ak-content .ak-diagram { overflow-x: auto; contain: paint; }
-.ak-content .ak-diagram > svg { display: block; position: static !important; width: 100%; height: auto; min-width: 640px; }
+.ak-content .ak-diagram { overflow-x: auto; overflow-y: hidden; contain: paint; position: relative; }
+.ak-content .ak-diagram > svg, .ak-content .ak-diagram-inline > svg {
+  display: block; position: static !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important;
+  transform: none !important; translate: none !important; rotate: none !important; scale: none !important;
+  offset-path: none !important; z-index: auto !important;
+}
+.ak-content .ak-diagram > svg { width: 100%; height: auto; min-width: 640px; }
 .ak-content .ak-diagram-inline { display: inline-block; max-width: 100%; overflow: hidden; vertical-align: middle; contain: paint; }
-.ak-content .ak-diagram-inline > svg { display: block; position: static !important; max-width: 100%; height: auto; }
+.ak-content .ak-diagram-inline > svg { max-width: 100%; height: auto; }
 .ak-content .ak-gallery { margin: 1.6em 0; }
 .ak-content .ak-gallery-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: 12px; align-items: start; }
 .ak-content .ak-gallery-items > .ak-figure { margin: 0; }

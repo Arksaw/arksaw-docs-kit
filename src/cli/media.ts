@@ -106,6 +106,51 @@ export async function ensureIgnored(ctx: Context, givenFile: string, fallbackRoo
   }
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The asset id from a site response, which must be a UUID before it goes into a .ref file. */
+function assetIdFrom(body: unknown): string {
+  const id = body && typeof body === 'object' ? (body as { assetId?: unknown }).assetId : undefined;
+  if (typeof id !== 'string' || !UUID.test(id)) throw new CliError('the site returned an invalid asset id; no pointer was written');
+  return id.toLowerCase();
+}
+
+/**
+ * Finish an upload. The site may answer 409 in_progress while it is still verifying the file;
+ * wait and ask again instead of starting over. A checksum mismatch discards the resume state.
+ */
+async function complete(ctx: Context, site: string, token: string, uploadId: string, key: string, retries: number): Promise<string> {
+  const deadline = Date.now() + 30 * 60 * 1000;
+  let failures = 0;
+  for (let attempt = 0; ; attempt++) {
+    let res: Response | null = null;
+    try {
+      res = await request(ctx, site, 'POST', `/media/uploads/${encodeURIComponent(uploadId)}/complete`, { token, json: {} });
+    } catch (err) {
+      if (!(err instanceof NetworkError)) throw err;
+    }
+    if (res?.ok) {
+      const id = assetIdFrom(await res.json().catch(() => null));
+      await saveState(key, null);
+      return id;
+    }
+    const e = res ? await readError(res) : null;
+    if (e?.status === 409 && e.error === 'in_progress') {
+      if (attempt === 0) ctx.err('the site is verifying the upload...\n');
+      if (Date.now() > deadline) throw new CliError('the site is still verifying the upload; run the same command again later');
+      await ctx.sleep(Math.min(10_000, 1000 * 2 ** Math.min(attempt, 3)));
+      continue;
+    }
+    if (!e || e.status >= 500 || e.status === 429) {
+      if (++failures > retries) throw new CliError('could not finish the upload; run the same command again to resume');
+      await ctx.sleep(Math.min(30_000, 500 * 2 ** failures));
+      continue;
+    }
+    if (e.error === 'checksum_mismatch') await saveState(key, null);
+    throw new CliError(`the site did not accept the upload: ${describeError(e)}`);
+  }
+}
+
 export interface PushOptions {
   token?: string;
   /** Retries per chunk before giving up (the next run resumes). */
@@ -155,7 +200,7 @@ export async function mediaPushCommand(ctx: Context, root: string, site: string,
 
   if (state && state.bytes === bytes) {
     const resumed = await resync(state.uploadId).catch(() => null);
-    if (resumed === null) {
+    if (resumed === null || resumed > bytes) {
       await saveState(key, null);
       state = undefined;
     } else {
@@ -170,12 +215,16 @@ export async function mediaPushCommand(ctx: Context, root: string, site: string,
       json: { filename, bytes, sha256, mimeType: type.mimeType, project: manifest.project.slug },
     });
     if (res.status === 200) {
-      assetId = ((await res.json()) as { assetId: string }).assetId;
+      assetId = assetIdFrom(await res.json().catch(() => null));
       ctx.err('the site already has this file\n');
     } else if (res.status === 201) {
-      const body = (await res.json()) as { uploadId: string; chunkSize: number; offset: number };
-      state = { uploadId: body.uploadId, chunkSize: Math.min(Number(body.chunkSize) || MAX_CHUNK, MAX_CHUNK), bytes };
-      offset = Number(body.offset) || 0;
+      const body = (await res.json().catch(() => null)) as { uploadId?: unknown; chunkSize?: unknown; offset?: unknown } | null;
+      if (!body || typeof body.uploadId !== 'string' || !/^[\w.-]{1,200}$/.test(body.uploadId)) {
+        throw new CliError('the site started an upload but returned an unexpected response');
+      }
+      const chunkSize = Number(body.chunkSize);
+      state = { uploadId: body.uploadId, chunkSize: Number.isInteger(chunkSize) && chunkSize > 0 ? Math.min(chunkSize, MAX_CHUNK) : MAX_CHUNK, bytes };
+      offset = 0;
       await saveState(key, state);
     } else {
       const e = await readError(res);
@@ -188,8 +237,18 @@ export async function mediaPushCommand(ctx: Context, root: string, site: string,
     progress.update(offset);
     const handle = await open(file, 'r');
     const retries = opts.retries ?? 5;
+    const stop = (message: string): never => {
+      progress.done();
+      throw new CliError(message);
+    };
+    const interrupted = () => `upload interrupted at ${(offset / 1024 / 1024).toFixed(1)} MB; run the same command again to resume`;
     try {
+      // Every failure (network, 5xx, 409) counts toward the retry limit; a success resets it.
       let failures = 0;
+      const backoff = async () => {
+        if (++failures > retries) stop(interrupted());
+        await ctx.sleep(Math.min(30_000, 500 * 2 ** failures));
+      };
       while (offset < bytes) {
         const size = Math.min(state.chunkSize, bytes - offset);
         const chunk = Buffer.alloc(size);
@@ -202,43 +261,36 @@ export async function mediaPushCommand(ctx: Context, root: string, site: string,
             headers: { 'Content-Type': 'application/octet-stream', 'Upload-Offset': String(offset) },
           });
         } catch (err) {
-          if (!(err instanceof NetworkError) || ++failures > retries) {
-            progress.done();
-            throw new CliError(`upload interrupted at ${(offset / 1024 / 1024).toFixed(1)} MB; run the same command again to resume`);
-          }
-          await ctx.sleep(Math.min(30_000, 500 * 2 ** failures));
+          if (!(err instanceof NetworkError)) throw err;
+          await backoff();
           offset = (await resync(state.uploadId).catch(() => null)) ?? offset;
           continue;
         }
         if (res.status === 204 || res.status === 200) {
           const next = Number(res.headers.get('upload-offset'));
-          offset = Number.isFinite(next) && next > offset ? next : offset + size;
+          offset = Number.isInteger(next) && next > offset && next <= bytes ? next : offset + size;
           failures = 0;
           progress.update(offset);
         } else if (res.status === 409) {
-          const actual = await resync(state.uploadId);
-          if (actual === null) throw new CliError('the upload is gone on the site; run the command again to start over');
-          offset = actual;
-        } else if (res.status >= 500 && ++failures <= retries) {
-          await ctx.sleep(Math.min(30_000, 500 * 2 ** failures));
+          await backoff();
+          const actual = await resync(state.uploadId).catch(() => null);
+          if (actual === null) stop('the upload is gone on the site; run the command again to start over');
+          // The site says our offset is wrong yet reports that same offset: it will never move.
+          if (actual === offset) stop(`the site rejects the upload at offset ${offset} but reports that offset as current; try again later`);
+          if (actual! > bytes) stop('the site reports more data than the file has; run the command again to start over');
+          offset = actual!;
+        } else if (res.status >= 500 || res.status === 429) {
+          await backoff();
           offset = (await resync(state.uploadId).catch(() => null)) ?? offset;
         } else {
-          progress.done();
-          throw new CliError(`upload failed: ${describeError(await readError(res))}; run the same command again to resume`);
+          stop(`upload failed: ${describeError(await readError(res))}; run the same command again to resume`);
         }
       }
     } finally {
       await handle.close();
     }
     progress.done();
-    const res = await request(ctx, site, 'POST', `/media/uploads/${encodeURIComponent(state.uploadId)}/complete`, { token, json: {} });
-    if (!res.ok) {
-      const e = await readError(res);
-      if (e.error === 'checksum_mismatch') await saveState(key, null);
-      throw new CliError(`the site did not accept the upload: ${describeError(e)}`);
-    }
-    assetId = ((await res.json()) as { assetId: string }).assetId;
-    await saveState(key, null);
+    assetId = await complete(ctx, site, token, state.uploadId, key, retries);
   }
 
   const pointer = `${file}${POINTER_SUFFIX}`;

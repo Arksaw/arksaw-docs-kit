@@ -12,7 +12,7 @@ arksaw-docs [--dir <path>] [--site <url>] <command>
 | Global option | Meaning |
 | --- | --- |
 | `-d, --dir <path>` | The project folder, holding `arksaw.yaml`. Default: the current folder. |
-| `--site <url>` | The site. Default: `$ARKSAW_SITE`, else `https://arksaw.com`. Plain `http` is refused except for `localhost`. |
+| `--site <url>` | The site. Default: `$ARKSAW_SITE`, else `https://projects.arksaw.com`. Plain `http` is refused except for `localhost`. |
 | `-v, --version` | Print the version. |
 
 Exit codes: `0` success, `1` failure (errors found, or the command failed), `2` a usage mistake.
@@ -46,7 +46,9 @@ Serves a local preview with live reload: every page in a simple site with a side
 arksaw-docs build [--out _site] [--drafts]
 ```
 
-Writes the same static site to a folder (default `_site`), replacing what is there. Links are relative, so the folder can be opened from disk or served by anything. Exits 1 if there are errors, after writing the site.
+Writes the same static site to a folder (default `_site`). Links are relative, so the folder can be opened from disk or served by anything. Exits 1 if there are errors, after writing the site.
+
+The output folder may not be, hold or sit inside the docs or updates folder, be the manifest, or hold the project. An existing folder is replaced only if a previous `build` wrote it (it holds a `.arksaw-docs-site` marker file) or it is empty; anything else is refused, so a mistyped `--out` cannot delete your files.
 
 ## new
 
@@ -94,7 +96,7 @@ arksaw-docs publish [--token <token>] [--commit <sha>]
 2. Packs `arksaw.yaml`, the docs folder and the updates folder into a gzipped tar, leaving out dotfiles and any media original that has a `.ref` pointer.
 3. Gets a token, in this order: `--token`, then `$ARKSAW_TOKEN`; inside GitHub Actions, a GitHub OIDC token requested with the site URL as its audience (the job needs `permissions: id-token: write`); otherwise the stored login.
 4. Uploads the bundle with the commit (`--commit`, `$GITHUB_SHA`, else `git rev-parse HEAD`) and the ref (`$GITHUB_REF`, else the current branch).
-5. Polls the build until it is live or failed, printing each stage and any diagnostics the site reports. Exits 1 if the build fails; the live docs are then unchanged.
+5. Polls the build until it is live or failed, printing each stage and any diagnostics the site reports. A status check that fails with a network error, a 5xx or a 429 is retried with backoff until the 30-minute limit; an expired GitHub OIDC token is replaced once. Exits 1 if the build fails; the live docs are then unchanged.
 
 Publishing from a laptop with uncommitted changes to the docs prints a warning: the bundle is the working tree, labelled with the HEAD commit.
 
@@ -107,7 +109,8 @@ arksaw-docs media push <file> [--token <token>]
 Uploads an image or video to the site and writes the [pointer](format/media.md#pointer-files) beside it. Needs a CLI login (or `--token`/`$ARKSAW_TOKEN`), not a GitHub token.
 
 - It hashes the file first; if the site already has a file with that hash, nothing is uploaded.
-- It uploads in chunks of at most 8 MB, with a progress bar. A dropped connection is retried a few times. If the upload still stops, run the same command again: it resumes from where the site's copy ends. The upload's state lives in `~/.config/arksaw/uploads.json` until it completes.
+- It uploads in chunks of at most 8 MB, with a progress bar. A dropped connection, a 5xx or an offset conflict is retried a few times with backoff. If the upload still stops, run the same command again: it resumes from where the site's copy ends. The upload's state lives in `~/.config/arksaw/uploads.json` until it completes.
+- While the site verifies a finished upload it may answer "in progress"; the command waits and asks again. It writes the pointer only when the site returns a valid asset id.
 - It writes `<file>.ref`, and adds the original to the repository's `.gitignore` unless git already ignores it. If the original was already committed, it tells you to `git rm --cached` it.
 
 ## Environment

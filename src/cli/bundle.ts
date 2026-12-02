@@ -63,9 +63,15 @@ async function walk(root: string, rel: string, plan: BundlePlan, referenced: Set
 export async function planBundle(root: string, manifest: Manifest, build?: Build): Promise<BundlePlan> {
   const plan: BundlePlan = { files: [], bytes: 0, diagnostics: [] };
   const referenced = new Set((build?.assets ?? []).map((a) => a.sourcePath));
-  const { size } = await lstat(path.join(root, MANIFEST_FILE));
-  plan.files.push({ rel: MANIFEST_FILE, bytes: size });
-  plan.bytes += size;
+  const manifestInfo = await lstat(path.join(root, MANIFEST_FILE));
+  if (manifestInfo.isSymbolicLink()) {
+    plan.diagnostics.push({ severity: 'error', code: 'bundle.link', message: 'symbolic links cannot be published; replace it with the file itself', file: MANIFEST_FILE });
+  } else if (!manifestInfo.isFile()) {
+    plan.diagnostics.push({ severity: 'error', code: 'bundle.special_file', message: 'only regular files and folders can be published', file: MANIFEST_FILE });
+  } else {
+    plan.files.push({ rel: MANIFEST_FILE, bytes: manifestInfo.size });
+    plan.bytes += manifestInfo.size;
+  }
   for (const folder of [manifest.docs, manifest.updates]) {
     try {
       const info = await lstat(path.join(root, folder));
@@ -83,7 +89,7 @@ export async function planBundle(root: string, manifest: Manifest, build?: Build
     plan.diagnostics.push({
       severity: 'error',
       code: 'bundle.too_large',
-      message: `the bundle would be ${(plan.bytes / 1024 / 1024).toFixed(0)} MB; the limit is 250 MB. Move large media to arksaw.com with "arksaw-docs media push"`,
+      message: `the bundle would be ${(plan.bytes / 1024 / 1024).toFixed(0)} MB; the limit is 250 MB. Move large media to projects.arksaw.com with "arksaw-docs media push"`,
       file: MANIFEST_FILE,
     });
   }

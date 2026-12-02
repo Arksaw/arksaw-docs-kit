@@ -106,6 +106,7 @@ describe('build and serve', () => {
     const files = await listFiles(out);
     const sha = createHash('sha256').update(PNG).digest('hex');
     expect(files).toEqual([
+      '.arksaw-docs-site',
       '_assets/site.css',
       '_assets/site.js',
       `_media/${sha}.png`,
@@ -145,7 +146,7 @@ describe('build and serve', () => {
       const second = await (await fetch(`${handle.url}notes/second.html`)).text();
       const poster = /<video[^>]* poster="([^"]+)"/.exec(second)![1]!;
       expect(second).not.toMatch(/<video[^>]* src=/);
-      expect(await (await fetch(new URL(poster, `${handle.url}notes/second.html`))).text()).toContain('stored on arksaw.com');
+      expect(await (await fetch(new URL(poster, `${handle.url}notes/second.html`))).text()).toContain('stored on projects.arksaw.com');
       expect((await fetch(`${handle.url}../../etc/passwd`)).status).toBe(404);
 
       const events = await fetch(`${handle.url}__reload`);

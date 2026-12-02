@@ -5,7 +5,7 @@ summary: Images, SVG diagrams and videos, and the pointer files that keep large 
 
 # Media and pointer files
 
-Pages show three kinds of media, all referenced by a path relative to the page. Media must be files inside the docs or updates folder: remote images (`media.external`) and files elsewhere in the repository (`media.outside`) are errors, as is a missing file (`media.missing`).
+Pages show three kinds of media, all referenced by a path relative to the page. Media must be files inside the docs or updates folder: remote images (`media.external`), files elsewhere in the repository (`media.outside`), and files in a folder whose name starts with `.` or in `node_modules`, or whose own name starts with `.` (`path.unpublished`, since the bundle never carries them) are errors, as is a missing file (`media.missing`).
 
 ## Images
 
@@ -40,7 +40,7 @@ An SVG referenced with image syntax is inlined into the page rather than linked,
 
 The compiler copies each dark rule so it also applies under `:root[data-theme="dark"]`, and limits it to `:root:not([data-theme="light"])` inside the media query, so the diagram follows a theme toggle on the host page as well as the system setting.
 
-Diagrams are sanitised strictly, because they are inlined into pages on the same origin as the site's admin area. Only drawing elements and attributes survive. Removed: scripts, `foreignObject`, animation elements, links, external images, event handlers, every reference outside the file (`href` other than `#id`, `url()` other than `url(#id)`, `@import`, fonts), and CSS that could escape the figure (positioning, `z-index`). Every selector in the diagram's `<style>` is scoped to the diagram, and every id gets a unique prefix. When something is removed, `check` says what (`svg.sanitized`); a plain diagram from a drawing tool or a hand-written one loses nothing.
+Diagrams are sanitised strictly, because they are inlined into pages on the same origin as the site's admin area. Only drawing elements and attributes survive. Removed: scripts, `foreignObject`, animation elements, links, external images, event handlers, and every reference outside the file (`href` other than `#id`, `url()` other than `url(#id)`, `@import`, fonts). CSS values may only use a fixed set of functions (`var`, `calc`, colour functions, transforms, `url(#id)` and a few more). CSS that could move anything outside the figure is removed everywhere: positioning, offsets, margins, padding, overflow, `z-index`. The root `<svg>` keeps only its `viewBox`, `class`, `id` and paint and text attributes (no `style`, `width`, `height`, `overflow`, `transform`), and rules that can match it may set only custom properties and paint and text properties. Every selector in the diagram's `<style>` is scoped to the diagram (selectors that start with a combinator, nested rules, and rules inside `style` attributes are removed), and every id gets a unique prefix. Diagrams nested more than 200 elements deep or with more than 20,000 nodes are rejected (`svg.invalid`). As a second line of defence, `contentCss` makes the diagram's figure clip its content. When something is removed, `check` says what (`svg.sanitized`); a plain diagram from a drawing tool or a hand-written one loses nothing.
 
 ## Videos
 
@@ -58,7 +58,7 @@ kind: video                                    # video or image
 filename: ft-001-video-lock.mp4
 ```
 
-It also adds the original to `.gitignore`. Commit the pointer; pages keep referencing the plain path (`media/ft-001-video-lock.mp4`). When the compiler finds no file at a path but finds a `.ref` beside it, it uses the pointer. When both are there (on the machine that uploaded it), the pointer wins and the original stays out of the published bundle; the local preview plays the original. On a machine without the original, the preview shows a placeholder saying the file is stored on arksaw.com.
+It also adds the original to `.gitignore`. Commit the pointer; pages keep referencing the plain path (`media/ft-001-video-lock.mp4`). When the compiler finds no file at a path but finds a `.ref` beside it, it uses the pointer. When both are there (on the machine that uploaded it), the pointer wins and the original stays out of the published bundle; the local preview plays the original. On a machine without the original, the preview shows a placeholder saying the file is stored on projects.arksaw.com.
 
 A pointer whose fields are malformed, or whose `kind` does not match how a page uses it, is a `pointer.invalid` error reported against the `.ref` file.
 

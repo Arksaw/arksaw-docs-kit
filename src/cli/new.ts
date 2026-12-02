@@ -6,7 +6,9 @@ import { stringify } from 'yaml';
 import { loadManifest } from '../compiler/manifest';
 import { isDirectory, isFile } from '../compiler/media';
 import { SECTION_FILE } from '../compiler/compile';
-import { parseSectionConfig, type FieldSpec, type PageSchema } from '../schema/schema';
+import { RE2JS } from 're2js';
+import { MAX_TESTED_LENGTH, quoteLiteral } from '../safe-regex';
+import { fileTemplateProblem, parseSectionConfig, type FieldSpec, type PageSchema } from '../schema/schema';
 import { Diagnostics, fileSlug, formatDiagnostic } from '../util';
 import { ensureManifest } from './check';
 import { CliError, type Context } from './context';
@@ -19,7 +21,7 @@ function today(): string {
 /** Fill {title}, {slug}, {date}, {n} and {n:3} (zero-padded) in a template. */
 export function fillTemplate(template: string, vars: { title: string; slug: string; date: string; n: number }): string {
   return template.replace(/\{(title|slug|date|n)(?::(\d+))?\}/g, (_, name: string, width?: string) => {
-    if (name === 'n') return String(vars.n).padStart(width ? Number(width) : 0, '0');
+    if (name === 'n') return String(vars.n).padStart(Math.min(width ? Number(width) : 0, 10), '0');
     return String(vars[name as 'title' | 'slug' | 'date']);
   });
 }
@@ -27,20 +29,20 @@ export function fillTemplate(template: string, vars: { title: string; slug: stri
 /** The next {n} for a file template: one more than the highest number any existing file has. */
 export function nextNumber(template: string, files: string[]): number {
   if (!/\{n(?::\d+)?\}/.test(template)) return 1;
-  const pattern = new RegExp(
-    `^${template
-      .split(/(\{(?:title|slug|date|n)(?::\d+)?\})/)
-      .map((part) => {
-        if (/^\{n(?::\d+)?\}$/.test(part)) return '(\\d+)';
-        if (/^\{(title|slug|date)\}$/.test(part)) return '.+?';
-        return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      })
-      .join('')}$`,
-  );
+  const source = `^${template
+    .split(/(\{(?:title|slug|date|n)(?::\d+)?\})/)
+    .map((part) => {
+      if (/^\{n(?::\d+)?\}$/.test(part)) return '(\\d+)';
+      if (/^\{(title|slug|date)\}$/.test(part)) return '.+?';
+      return quoteLiteral(part);
+    })
+    .join('')}$`;
+  const compiled = RE2JS.compile(source);
   let max = 0;
   for (const f of files) {
-    const m = pattern.exec(f);
-    if (m) max = Math.max(max, Number(m[1]));
+    if (f.length > MAX_TESTED_LENGTH) continue;
+    const m = compiled.matcher(f);
+    if (m.matches()) max = Math.max(max, Number(m.group(1)));
   }
   return max + 1;
 }
@@ -64,6 +66,8 @@ export function scaffold(schema: PageSchema | undefined, title: string, files: s
   const fileTemplate = schema?.new.file ?? '{slug}.md';
   const vars = { title, slug, date: today(), n: nextNumber(fileTemplate, files) };
   const file = fillTemplate(fileTemplate, vars);
+  const problem = fileTemplateProblem(file);
+  if (problem) throw new CliError(`the new page's file name "${file}" ${problem}; change the title or the section's new.file template`);
   const heading = fillTemplate(schema?.new.title ?? '{title}', vars);
 
   const fm: Record<string, unknown> = {};

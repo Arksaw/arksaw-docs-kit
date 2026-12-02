@@ -45,7 +45,7 @@ page:                               # optional: this section's own rules
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `filename` | any | A regular expression the file name must match (`schema.filename`). |
+| `filename` | any | A regular expression the file name must match (`schema.filename`). See [patterns](#patterns). |
 | `exclude` | none | File names the schema skips, such as a template page. |
 | `fields` | none | Front matter fields, by name; see below. |
 | `additionalFields` | `true` | `false` makes any other front matter key an error (`schema.field.unknown`). The keys every page may use (`summary`, `nav_order`, `date`, `draft`, `tags`) are always allowed. |
@@ -59,10 +59,14 @@ Each field has a `type`: `string`, `number`, `integer`, `boolean`, `date` (ISO `
 
 - `required: true`: the field must be present and not empty (`schema.field.missing`).
 - `enum`: the allowed values (`schema.field.enum`); for a list, each item must be one.
-- `pattern`: a regular expression the value (or each item) must match (`schema.field.pattern`).
+- `pattern`: a regular expression the value (or each item) must match (`schema.field.pattern`). See [patterns](#patterns).
 - `description`: shown in the error when the field is missing.
 
 A value of the wrong type is `schema.field.type`.
+
+### Patterns
+
+`filename` and `pattern` use [RE2 syntax](https://github.com/google/re2/wiki/Syntax), the same as JavaScript regular expressions for everyday use, but without lookaround (`(?=`, `(?!`, `(?<=`), backreferences (`\1`) or repeat counts over 1000. RE2 always runs in time proportional to the text, so a pattern in a project cannot stall the site. A pattern may be at most 256 characters, and a value longer than 1024 characters is reported rather than tested. A pattern RE2 cannot run is a `schema.invalid` error on the `_section.yaml` line that holds it. Like a JavaScript `test()`, a pattern matches anywhere in the value unless anchored with `^` and `$`.
 
 ### Headings
 
@@ -77,11 +81,11 @@ A value of the wrong type is `schema.field.type`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `file` | `'{slug}.md'` | The new file's name. |
+| `file` | `'{slug}.md'` | The new file's name: a plain file name ending in `.md`, without `/` or a leading `.`. A template that fills to anything else is refused. |
 | `title` | `'{title}'` | The new page's `# heading`. |
 | `frontMatter` | none | Front matter to write, with templates in string values. |
 
-Templates fill `{title}` (as given), `{slug}` (the title as a file name), `{date}` (today) and `{n}`, one more than the highest number in an existing file name that matches `file`; `{n:3}` pads it to three digits.
+Templates fill `{title}` (as given), `{slug}` (the title as a file name), `{date}` (today) and `{n}`, one more than the highest number in an existing file name that matches `file`; `{n:3}` pads it to three digits (at most 10).
 
 ## Presets
 

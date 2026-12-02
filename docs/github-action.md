@@ -39,7 +39,7 @@ Pull requests and other branches are checked only. A push to `main` is checked a
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `site-url` | `https://arksaw.com` | The site to publish to. It is also the OIDC token's audience, which the site checks against its own URL. |
+| `site-url` | `https://projects.arksaw.com` | The site to publish to. It is also the OIDC token's audience, which the site checks against its own URL. |
 | `publish` | `false` | `true` to publish after a clean check. Set it only for pushes to the branch the project is registered with on the site; publishes from other branches are refused. |
 | `working-directory` | `.` | The folder holding `arksaw.yaml`. |
 | `node-version` | `24` | The Node.js version that builds and runs the kit. |

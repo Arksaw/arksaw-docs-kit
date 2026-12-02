@@ -23,6 +23,8 @@ function folderSetting(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
   const norm = path.posix.normalize(value.trim().replaceAll('\\', '/')).replace(/\/+$/, '');
   if (norm === '.' || norm.startsWith('/') || norm === '..' || norm.startsWith('../')) return null;
+  // The bundle never carries hidden folders or node_modules.
+  if (norm.split('/').some((seg) => seg.startsWith('.') || seg === 'node_modules')) return null;
   return norm;
 }
 
@@ -97,7 +99,7 @@ export function parseManifest(text: string, diags: Diagnostics): Manifest {
   for (const key of ['docs', 'updates'] as const) {
     if (obj[key] === undefined) continue;
     const folder = folderSetting(obj[key]);
-    if (!folder) diags.error(`manifest.${key}`, `"${key}" must be a relative folder inside the project`, file, at(key));
+    if (!folder) diags.error(`manifest.${key}`, `"${key}" must be a relative folder inside the project, not hidden and not in node_modules`, file, at(key));
     else manifest[key] = folder;
   }
   if (manifest.docs === manifest.updates || manifest.docs.startsWith(`${manifest.updates}/`) || manifest.updates.startsWith(`${manifest.docs}/`)) {

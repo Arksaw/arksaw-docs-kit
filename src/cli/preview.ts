@@ -1,11 +1,12 @@
 // `build` writes the static preview site to a folder; `serve` serves it with live reload.
 
 import { createReadStream, watch, type FSWatcher } from 'node:fs';
-import { cp, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { createServer, type Server, type ServerResponse } from 'node:http';
+import { cp, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { compileProject } from '../compiler/compile';
-import { MANIFEST_FILE } from '../compiler/manifest';
+import { loadManifest, MANIFEST_FILE } from '../compiler/manifest';
+import { Diagnostics } from '../util';
 import { buildSite, type Site, type SiteEntry } from '../site/build-site';
 import { printDiagnostics, ensureManifest, summary } from './check';
 import { CliError, type Context } from './context';
@@ -17,16 +18,76 @@ async function compileSite(root: string, drafts: boolean, liveReload: boolean) {
   return { build, site, errors, warnings: build.diagnostics.length - errors };
 }
 
+/** Written into every folder `build` creates, so a later build knows the folder is its own. */
+export const SITE_MARKER = '.arksaw-docs-site';
+
+/** Resolve symlinks in the longest existing prefix of `p`, so comparisons see real locations. */
+async function realish(p: string): Promise<string> {
+  const rest: string[] = [];
+  let current = path.resolve(p);
+  for (;;) {
+    try {
+      return path.join(await realpath(current), ...rest);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.join(current, ...rest);
+      rest.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function inside(child: string, parent: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * Refuse any output folder that would overwrite or delete sources: the project root or a folder
+ * holding it, the docs or updates folder or anything inside or around them, the manifest. An
+ * existing folder is replaced only if a previous build wrote it (it holds SITE_MARKER) or it is
+ * empty.
+ */
+export async function checkOutputFolder(root: string, out: string, docs: string, updates: string): Promise<'absent' | 'empty' | 'ours'> {
+  const realOut = await realish(out);
+  const realRoot = await realish(root);
+  const protectedPaths = [
+    { p: realRoot, what: 'the project folder', containsOnly: true },
+    { p: await realish(path.join(root, docs)), what: `the docs folder (${docs})`, containsOnly: false },
+    { p: await realish(path.join(root, updates)), what: `the updates folder (${updates})`, containsOnly: false },
+    { p: await realish(path.join(root, MANIFEST_FILE)), what: MANIFEST_FILE, containsOnly: false },
+  ];
+  if (realOut === path.parse(realOut).root) throw new CliError(`refusing to write the site to ${out}: it is a filesystem root`);
+  for (const { p, what, containsOnly } of protectedPaths) {
+    // The output may sit inside the project (the default _site), but never be or hold it; it may
+    // be neither, nor inside, nor around the docs folder, the updates folder or the manifest.
+    if (inside(p, realOut) || (!containsOnly && inside(realOut, p))) {
+      throw new CliError(`refusing to write the site to ${out}: it would overwrite ${what}`);
+    }
+  }
+  let info;
+  try {
+    info = await stat(realOut);
+  } catch {
+    return 'absent';
+  }
+  if (!info.isDirectory()) throw new CliError(`refusing to write the site to ${out}: it is a file`);
+  const entries = await readdir(realOut);
+  if (!entries.length) return 'empty';
+  if (entries.includes(SITE_MARKER)) return 'ours';
+  throw new CliError(`refusing to replace ${out}: it is not empty and was not written by "arksaw-docs build"; choose another --out or empty it`);
+}
+
 export async function buildCommand(ctx: Context, root: string, opts: { out?: string; drafts?: boolean }): Promise<number> {
   await ensureManifest(root);
   const out = path.resolve(ctx.cwd, opts.out ?? '_site');
-  const rel = path.relative(out, root);
-  if (out === root || !rel.startsWith('..') || out === path.parse(out).root) {
-    throw new CliError(`refusing to write the site to ${out}: it would contain the project`);
-  }
+  const manifest = await loadManifest(root, new Diagnostics());
+  const state = await checkOutputFolder(root, out, manifest.docs, manifest.updates);
   const { build, site, errors, warnings } = await compileSite(root, Boolean(opts.drafts), false);
   printDiagnostics(ctx, build.diagnostics);
-  await rm(out, { recursive: true, force: true });
+  if (state === 'ours') await rm(out, { recursive: true, force: true });
+  await mkdir(out, { recursive: true });
+  await writeFile(path.join(out, SITE_MARKER), 'Written by arksaw-docs build. The next build replaces this whole folder.\n');
   for (const [file, entry] of site.files) {
     const dest = path.join(out, file);
     await mkdir(path.dirname(dest), { recursive: true });
@@ -44,8 +105,14 @@ export interface ServeHandle {
   close(): Promise<void>;
 }
 
-function lookup(site: Site, urlPath: string): SiteEntry | undefined {
-  let p = decodeURIComponent(urlPath.split('?')[0]!.split('#')[0]!).replace(/^\/+/, '');
+/** The site entry for a request path; null when the path cannot be decoded (a 400). */
+export function lookup(site: Site, urlPath: string): SiteEntry | undefined | null {
+  let p: string;
+  try {
+    p = decodeURIComponent(urlPath.split('?')[0]!.split('#')[0]!).replace(/^\/+/, '');
+  } catch {
+    return null;
+  }
   if (p.includes('\0') || p.split('/').includes('..')) return undefined;
   if (p === '' || p.endsWith('/')) p += 'index.html';
   return site.files.get(p) ?? site.files.get(`${p}.html`) ?? site.files.get(`${p}/index.html`);
@@ -70,11 +137,11 @@ async function sendFile(res: ServerResponse, entry: Extract<SiteEntry, { kind: '
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-store',
     });
-    createReadStream(entry.file, { start, end }).pipe(res);
+    createReadStream(entry.file, { start, end }).on('error', () => res.destroy()).pipe(res);
     return;
   }
   res.writeHead(200, { 'Content-Type': entry.type, 'Content-Length': size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' });
-  createReadStream(entry.file).pipe(res);
+  createReadStream(entry.file).on('error', () => res.destroy()).pipe(res);
 }
 
 export async function startServe(
@@ -116,7 +183,7 @@ export async function startServe(
   };
   await rebuild();
 
-  const server = createServer((req, res) => {
+  const handle = (req: IncomingMessage, res: ServerResponse): void => {
     const url = req.url ?? '/';
     if (url === '/__reload') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
@@ -126,6 +193,10 @@ export async function startServe(
       return;
     }
     const entry = lookup(site, url);
+    if (entry === null) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Bad request\n');
+      return;
+    }
     if (!entry) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found\n');
       return;
@@ -136,7 +207,22 @@ export async function startServe(
     }
     sendFile(res, entry, req.headers.range).catch(() => {
       if (!res.headersSent) res.writeHead(404).end();
+      else res.destroy();
     });
+  };
+  // Nothing a request does may take the preview down.
+  const server = createServer((req, res) => {
+    try {
+      handle(req, res);
+    } catch (err) {
+      ctx.err(`request failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Internal error\n');
+      else res.destroy();
+    }
+  });
+  server.on('clientError', (_err, socket) => {
+    if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+    else socket.destroy();
   });
   const host = opts.host ?? '127.0.0.1';
   await new Promise<void>((resolve, reject) => {

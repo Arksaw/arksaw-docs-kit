@@ -34,7 +34,7 @@ export function defaultContext(): Context {
   };
 }
 
-export const DEFAULT_SITE = 'https://arksaw.com';
+export const DEFAULT_SITE = 'https://projects.arksaw.com';
 
 /** Site URL from --site, ARKSAW_SITE, or the default; normalised without a trailing slash. */
 export function siteUrl(ctx: Context, option?: string): string {

@@ -70,9 +70,15 @@ function parseVideo(html: string): { src: string; alt: string } | null {
 /** An italic-only paragraph ("*text*" or "_text_"), returned without the markers. */
 function italicCaption(lines: string[]): string | null {
   const text = lines.join(' ').trim();
-  const m = /^(\*|_)(?!\1)([\s\S]+?)\1$/.exec(text);
-  if (!m || /(?<!\\)[*_]/.test(m[2]!.replace(/\\[*_]/g, ''))) return null;
-  return m[2]!.replace(/\s+/g, ' ').trim();
+  const mark = text[0];
+  if ((mark !== '*' && mark !== '_') || text.length < 3 || text[1] === mark || text[text.length - 1] !== mark) return null;
+  const inner = text.slice(1, -1);
+  // No other unescaped emphasis markers inside: the whole paragraph is one italic span.
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === '\\') i++;
+    else if (inner[i] === '*' || inner[i] === '_') return null;
+  }
+  return inner.replace(/\s+/g, ' ').trim();
 }
 
 export function migrateMarkdown(source: string, file: string): MigrateFileResult {
@@ -163,8 +169,7 @@ export function migrateMarkdown(source: string, file: string): MigrateFileResult
           const at = line;
           const existing = edits.find((e) => e.start === at && e.end === at + 1);
           const current = existing ? existing.lines.join('\n') : bodyLines[at]!;
-          const escaped = child.content.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const updated = current.replace(new RegExp(`[ \\t]*${escaped}([ \\t]*)`), (_m, after: string) => (after ? ' ' : '')).replace(/[ \t]+$/, '');
+          const updated = removeInline(current, child.content);
           if (existing) existing.lines = [updated];
           else edits.push({ start: at, end: at + 1, lines: [updated] });
           changes.push('removed an inline HTML comment');
@@ -208,6 +213,18 @@ export function migrateMarkdown(source: string, file: string): MigrateFileResult
   }
   if (!body.endsWith('\n')) body += '\n';
   return { text: body, changes, manual };
+}
+
+/** Remove `fragment` from `line`, collapsing the spaces around it to one. No regex from input. */
+function removeInline(line: string, fragment: string): string {
+  const at = line.indexOf(fragment);
+  if (at < 0) return line;
+  let start = at;
+  while (start > 0 && (line[start - 1] === ' ' || line[start - 1] === '\t')) start--;
+  let end = at + fragment.length;
+  const hadAfter = end < line.length && (line[end] === ' ' || line[end] === '\t');
+  while (end < line.length && (line[end] === ' ' || line[end] === '\t')) end++;
+  return `${line.slice(0, start)}${hadAfter && start > 0 ? ' ' : ''}${line.slice(end)}`.replace(/[ \t]+$/, '');
 }
 
 /** Rewrite a _section.yaml that only the old flat reader understood. */

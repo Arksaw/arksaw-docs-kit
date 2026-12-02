@@ -9,7 +9,7 @@ Each `.md` file in the docs folder is a page. Folders are sections, and a folder
 
 ## Page URLs
 
-A page's path is its file path below the docs folder without `.md`: `docs/research/vision-performance.md` is `research/vision-performance`. A folder's `index.md` takes the folder's path (`research`), and `docs/index.md` is the empty path, the docs home. Use lower-case letters, digits and hyphens in file names; other characters get a `page.filename` warning.
+A page's path is its file path below the docs folder without `.md`: `docs/research/vision-performance.md` is `research/vision-performance`. A folder's `index.md` takes the folder's path (`research`), and `docs/index.md` is the empty path, the docs home. Use lower-case letters, digits and hyphens in file names. `#`, `?` and `%` are errors (`page.filename`), because they break links to the page; other characters get a `page.filename` warning.
 
 ## Front matter
 
@@ -56,7 +56,7 @@ Link to other pages by their `.md` file, relative to the current file, with an o
 [the launch post](../../updates/2026-11-30-first-light.md)
 ```
 
-Every relative link must resolve to a page, an update or a heading on one, or `check` reports an error: `link.broken`, `link.fragment`, `link.draft`. Links to a folder go to its `index.md`. Absolute links may use `https`, `http` or `mailto`. Links to other files (`link.file`), to anything outside the docs and updates folders (`link.outside`) and site-absolute links such as `/projects/x` (`link.absolute`) are errors, because none of them would work on the site.
+Every relative link must resolve to a page, an update or a heading on one, or `check` reports an error: `link.broken`, `link.fragment`, `link.draft`. Links to a folder go to its `index.md`. Absolute links may use `https`, `http` or `mailto`. Links to other files (`link.file`), to anything outside the docs and updates folders (`link.outside`) site-absolute links such as `/projects/x` (`link.absolute`), and links through a folder or file whose name starts with `.` or a `node_modules` folder (`path.unpublished`, since those are never published) are errors, because none of them would work on the site.
 
 ## Headings
 

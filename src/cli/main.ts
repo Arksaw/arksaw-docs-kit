@@ -24,7 +24,7 @@ export async function runCli(argv: string[], ctx: Context = defaultContext()): P
     .description('Check, preview, scaffold and publish Arksaw project docs.')
     .version(typeof __VERSION__ === 'string' ? __VERSION__ : '0.0.0-dev', '-v, --version')
     .option('-d, --dir <path>', 'project folder holding arksaw.yaml', '.')
-    .option('--site <url>', 'site URL (default: $ARKSAW_SITE or https://arksaw.com)')
+    .option('--site <url>', 'site URL (default: $ARKSAW_SITE or https://projects.arksaw.com)')
     .exitOverride()
     .configureOutput({ writeOut: (s) => ctx.out(s), writeErr: (s) => ctx.err(s) })
     .showHelpAfterError();

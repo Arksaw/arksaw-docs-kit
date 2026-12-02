@@ -55,7 +55,7 @@ const HOSTILE: Record<string, string> = {
   'global css': wrap('<style>body { display: none } :root { --ak-fg: red } * { position: fixed; z-index: 9999; top: 0 } html, .x { color: red !important }</style>'),
   'style attribute': wrap('<rect style="background:url(javascript:alert(1)); fill: red; position: fixed; behavior: url(x)"/>'),
   'presentation urls': wrap('<rect fill="url(https://evil.example/#a)" filter="url(data:x)" mask="url( javascript:alert(1) )"/>'),
-  'attribute quoting': wrap(`<rect class='a" onclick="alert(1)' width="1"/><text>&lt;script&gt;alert(1)&lt;/script&gt;</text>`),
+  'attribute quoting': wrap(`<rect class='a" onclick="x' width="1"/><text>&lt;script&gt;alert(1)&lt;/script&gt;</text>`),
   'cdata text': wrap('<text><![CDATA[<script>alert(1)</script>]]></text>'),
   'processing instructions and entities': `<?xml-stylesheet href="https://evil.example/x.css"?><!DOCTYPE svg [<!ENTITY x "<script>alert(1)</script>">]>${wrap('<text>&x;</text>')}`,
   'xml:base and unknown attributes': wrap('<g xml:base="https://evil.example/" formaction="javascript:alert(1)" src="x"><rect/></g>'),
@@ -78,7 +78,7 @@ describe('inlineSvg sanitiser', () => {
 
   it('keeps text safe without losing it', () => {
     const result = inlineSvg(HOSTILE['attribute quoting']!, 'x');
-    expect(result.html).toContain('class="a&quot; onclick=&quot;alert(1)"');
+    expect(result.html).toContain('class="a&quot; onclick=&quot;x"');
     expect(result.html).toContain('<text>&lt;script&gt;alert(1)&lt;/script&gt;</text>');
   });
 
@@ -100,7 +100,8 @@ describe('inlineSvg sanitiser', () => {
   it('makes dark-mode rules follow the page toggle (theme_svg_css)', () => {
     const result = inlineSvg(wrap('<style>.r { --c: #000 } @media (prefers-color-scheme: dark) { .r { --c: #fff } .s, .t { fill: var(--c) } }</style>', ' class="r"'), 'x');
     expect(result.html).toContain(':root:not([data-theme="light"]) :where(.ak-svg-');
-    expect(result.html).toMatch(/:root\[data-theme="dark"\] :where\(\.ak-svg-[0-9a-f]+\) \.r, :root\[data-theme="dark"\] \.r:where\(\.ak-svg-[0-9a-f]+\) \{ --c: #fff \}/);
+    expect(result.html).toMatch(/:root\[data-theme="dark"\] :where\(\.ak-svg-[0-9a-f]+\) \.r \{ --c: #fff \}/);
+    expect(result.html).toMatch(/:root\[data-theme="dark"\] \.r:where\(\.ak-svg-[0-9a-f]+\) \{ --c: #fff \}/);
     expect(result.html).toMatch(/:root\[data-theme="dark"\] :where\(\.ak-svg-[0-9a-f]+\) \.s/);
   });
 
@@ -112,5 +113,63 @@ describe('inlineSvg sanitiser', () => {
   it('rejects documents that are not SVG', () => {
     expect(inlineSvg('<html><body/></html>', 'x').error).toMatch(/not an SVG/);
     expect(inlineSvg('x'.repeat(1_100_000), 'x').error).toMatch(/larger/);
+  });
+
+  // Regression tests for the review findings.
+
+  it('never throws on deeply nested SVG (finding 5)', () => {
+    const deep = `<svg xmlns="http://www.w3.org/2000/svg">${'<g>'.repeat(100_000)}${'</g>'.repeat(100_000)}</svg>`;
+    const result = inlineSvg(deep, 'x');
+    expect(result.error).toMatch(/nested more than 200 levels/);
+    const wide = `<svg xmlns="http://www.w3.org/2000/svg">${'<rect/>'.repeat(30_000)}</svg>`;
+    expect(inlineSvg(wide, 'x').error).toMatch(/more than 20000 nodes/);
+    const css = wrap(`<style>${'@media screen {'.repeat(20_000)}${'}'.repeat(20_000)} .a { fill: red }</style><rect class="a"/>`);
+    const r = inlineSvg(css, 'x');
+    expect(r.error).toBeUndefined();
+    expect(r.removed).toContain('<style> nested too deeply');
+  });
+
+  it('keeps the root svg inside its figure (finding 7)', () => {
+    const result = inlineSvg(
+      wrap(
+        '<style>.r { transform: scale(40); margin: -500px; width: 100vw; height: 100vh; overflow: visible; translate: 10px; --ok: 1; fill: red } svg { rotate: 45deg; offset-path: path("M0 0") }</style><rect class="x"/>',
+        ' class="r" style="transform: scale(40); margin:-500px; width:100vw; height:100vh" overflow="visible" transform="scale(40)" display="block"',
+      ),
+      'x',
+    );
+    const rootTag = /^<svg[^>]*>/.exec(result.html)![0];
+    expect(rootTag).not.toMatch(/style=|overflow|transform|display/);
+    const rootRules = [...result.html.matchAll(/([^{}]*:where\(\.ak-svg-[0-9a-f]+\)) \{([^}]*)\}/g)].filter(([, sel]) => !/:where\([^)]*\) /.test(sel!));
+    expect(rootRules.length).toBeGreaterThan(0);
+    for (const [, , body] of rootRules) {
+      expect(body).not.toMatch(/transform|margin|width|height|overflow|translate|rotate|offset/);
+    }
+    expect(result.html).toContain('--ok: 1');
+    expect(result.html).not.toMatch(/margin|overflow|offset-path/);
+  });
+
+  it('rejects selectors that start with a combinator or nest (finding 7)', () => {
+    const result = inlineSvg(wrap('<style>~ *::before { content: "x" } + figcaption { color: red } > p { color: red } .a { & ~ * { color: red } } .b:has(~ .c) { fill: red }</style>'), 'x');
+    const css = /<style>([\s\S]*)<\/style>/.exec(result.html)?.[1] ?? '';
+    expect(css).not.toMatch(/:where\(\.ak-svg-[0-9a-f]+\) [>+~]/);
+    expect(css).not.toContain('&');
+    expect(css).not.toContain('figcaption');
+    expect(result.removed.some((r) => r.startsWith('CSS selector'))).toBe(true);
+  });
+
+  it('keeps only declarations in style attributes (finding 7)', () => {
+    const result = inlineSvg(wrap('<rect style="fill: red; .x { color: blue } @media print { fill: blue }"/><rect style="fill: blue; @import url(x)"/>'), 'x');
+    expect(result.html).not.toMatch(/@media|@import|\.x/);
+  });
+
+  it('allows only listed CSS functions (finding 7)', () => {
+    const result = inlineSvg(
+      wrap('<style>.a { background: src("https://evil.example/x") } .b { background: paint(x) } .c { fill: image(x) } .d { fill: env(x) } .e { fill: attr(x) } .f { fill: color-mix(in srgb, red 50%, var(--c)); stroke-width: calc((1px + 2px) * 2) }</style><rect fill="paint(x)" stroke="rgb(1,2,3)"/>'),
+      'x',
+    );
+    expect(result.html).not.toMatch(/src\(|paint\(|image\(|env\(|attr\(/);
+    expect(result.html).toContain('color-mix(in srgb, red 50%, var(--c))');
+    expect(result.html).toContain('calc((1px + 2px) * 2)');
+    expect(result.html).toContain('stroke="rgb(1,2,3)"');
   });
 });

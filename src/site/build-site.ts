@@ -38,7 +38,7 @@ function placeholderSvg(asset: AssetRef): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
 <rect width="640" height="360" fill="#1c2330"/>
 <rect x="8" y="8" width="624" height="344" fill="none" stroke="#5a6474" stroke-width="2" stroke-dasharray="10 8"/>
-<text x="320" y="160" fill="#e6eaf0" font-family="system-ui, sans-serif" font-size="22" text-anchor="middle">${what} stored on arksaw.com</text>
+<text x="320" y="160" fill="#e6eaf0" font-family="system-ui, sans-serif" font-size="22" text-anchor="middle">${what} stored on projects.arksaw.com</text>
 <text x="320" y="196" fill="#9aa5b4" font-family="system-ui, sans-serif" font-size="16" text-anchor="middle">${escapeHtml(name)} is not downloaded on this machine</text>
 <text x="320" y="224" fill="#9aa5b4" font-family="ui-monospace, monospace" font-size="13" text-anchor="middle">asset ${escapeHtml(asset.assetId ?? '')}</text>
 </svg>`;
@@ -73,7 +73,7 @@ export async function buildSite(build: Build, root: string, options: SiteOptions
   files.set('_assets/site.js', { kind: 'text', body: siteJs, type: mimeOf('x.js') });
 
   // Media: the local file when there is one (the original beside a pointer counts), else a
-  // placeholder that says the file lives on arksaw.com.
+  // placeholder that says the file lives on projects.arksaw.com.
   const media = new Map<string, { url: string; asset: AssetRef; local: boolean }>();
   for (const asset of build.assets) {
     if (media.has(asset.sha256)) continue;

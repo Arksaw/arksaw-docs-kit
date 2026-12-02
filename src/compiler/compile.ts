@@ -55,6 +55,8 @@ interface Source {
   slug: string;
   date: string;
   tags: string[];
+  /** Rendered placeholder HTML. */
+  html: string;
 }
 
 interface Section {
@@ -80,6 +82,14 @@ function safeDecode(s: string): string {
   } catch {
     return s;
   }
+}
+
+/**
+ * True when a project-relative path goes through a folder or file the bundle never carries: a
+ * name starting with "." or a node_modules folder.
+ */
+export function hasUnpublishedSegment(rel: string): boolean {
+  return rel.split('/').some((seg) => (seg.startsWith('.') && seg !== '.' && seg !== '..') || seg === 'node_modules');
 }
 
 function within(rel: string, folder: string): boolean {
@@ -150,7 +160,7 @@ class Compiler {
       this.sectionConfigs.set(key, parseSectionConfig(await readFile(path.join(this.root, rel), 'utf8'), rel, this.diags));
     }
     for (const rel of docFiles.md) {
-      const src = await this.load(rel, 'doc');
+      const src = await this.guard(rel, null, () => this.load(rel, 'doc'));
       if (src) this.docs.push(src);
     }
 
@@ -167,7 +177,7 @@ class Compiler {
         this.diags.warn('update.location', `${SECTION_FILE} has no effect in the updates folder`, rel);
         continue;
       }
-      const src = await this.load(rel, 'update');
+      const src = await this.guard(rel, null, () => this.load(rel, 'update'));
       if (src) this.updates.push(src);
     }
 
@@ -181,7 +191,12 @@ class Compiler {
     }
 
     const order = this.readingOrder();
-    for (const src of [...this.docs, ...this.updates]) await this.analyse(src);
+    for (const src of [...this.docs, ...this.updates]) {
+      await this.guard(src.rel, undefined, async () => {
+        await this.analyse(src);
+        src.html = renderTokens(src.tokens);
+      });
+    }
     this.validateSchemas();
 
     const pages: DocPage[] = order.map((src) => ({
@@ -189,7 +204,7 @@ class Compiler {
       sourcePath: src.rel,
       title: src.title,
       summary: src.summary,
-      html: renderTokens(src.tokens),
+      html: src.html,
       headings: src.headings.map(toHeading),
       frontMatter: src.frontMatter,
     }));
@@ -202,7 +217,7 @@ class Compiler {
         date: src.date,
         summary: src.summary,
         tags: src.tags,
-        html: renderTokens(src.tokens),
+        html: src.html,
         headings: src.headings.map(toHeading),
       }));
 
@@ -218,6 +233,21 @@ class Compiler {
       assets: [...this.assets.values()].sort((a, b) => compareStrings(a.sourcePath, b.sourcePath)),
       diagnostics,
     };
+  }
+
+  /**
+   * Run per-file work so that content can never make compileProject throw: an unexpected error
+   * that is not an I/O failure becomes a diagnostic on that file, and the file renders empty.
+   */
+  private async guard<T>(file: string, fallback: T, work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (err) {
+      if (err && typeof err === 'object' && 'code' in err && 'syscall' in err) throw err; // I/O failure
+      const message = err instanceof RangeError ? 'the file is nested too deeply to compile' : `could not compile this file: ${err instanceof Error ? err.message : String(err)}`;
+      this.diags.error('compile.failed', message, file);
+      return fallback;
+    }
   }
 
   // ------------------------------------------------------------ loading
@@ -305,6 +335,7 @@ class Compiler {
       slug: '',
       date: '',
       tags,
+      html: '',
     };
 
     if (kind === 'update') {
@@ -339,7 +370,9 @@ class Compiler {
       if (!src.title) {
         src.title = src.path === '' ? this.manifest.project.name || 'Home' : humanize(path.posix.basename(src.path));
       }
-      if (/[^A-Za-z0-9._\-/]/.test(src.path)) {
+      if (/[#?%]/.test(src.path)) {
+        this.diags.error('page.filename', `the page's URL path "${src.path}" contains "#", "?" or "%", which break links to it; rename the file`, src.rel, 1);
+      } else if (/[^A-Za-z0-9._\-/]/.test(src.path)) {
         this.diags.warn('page.filename', `the page's URL path "${src.path}" has characters other than letters, digits, ".", "_" and "-"`, src.rel, 1);
       }
       const other = byPath.get(src.path);
@@ -548,6 +581,10 @@ class Compiler {
       this.diags.error('link.outside', `link ${href} points outside the project`, src.rel, line);
       return null;
     }
+    if (hasUnpublishedSegment(targetRel)) {
+      this.diags.error('path.unpublished', `link ${href} goes through a hidden folder or node_modules, which is never published`, src.rel, line);
+      return null;
+    }
     const { docs: docsDir, updates: updatesDir } = this.manifest;
     const describe = (target: Source) => (target.kind === 'doc' ? 'page' : 'update');
 
@@ -600,6 +637,10 @@ class Compiler {
     }
     const clean = value.split('#')[0]!.split('?')[0]!;
     const rel = path.posix.normalize(path.posix.join(src.dirRel, safeDecode(clean)));
+    if (hasUnpublishedSegment(rel)) {
+      this.diags.error('path.unpublished', `media ${value} is in a hidden folder or node_modules, or is a hidden file, which is never published`, src.rel, line);
+      return null;
+    }
     if (!within(rel, this.manifest.docs) && !within(rel, this.manifest.updates)) {
       this.diags.error('media.outside', `media ${value} is outside ${this.manifest.docs}/ and ${this.manifest.updates}/, so it is not published`, src.rel, line);
       return null;

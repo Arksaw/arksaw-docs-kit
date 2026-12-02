@@ -39,6 +39,22 @@ describe('built package', () => {
     expect(JSON.parse(out)).toEqual([true, [''], '<h1>Home</h1>\n<p>Hello.</p>\n']);
   });
 
+  it('compiles inside a worker_threads worker, as the site runs it with a timeout', async () => {
+    const root = await makeProject({ 'arksaw.yaml': MANIFEST, 'docs/index.md': '# Home\n\n```python\nx = 1\n```\n' });
+    const out = node([
+      '--no-experimental-require-module',
+      '-e',
+      `const { Worker } = require('node:worker_threads');
+       const w = new Worker(\`const { parentPort, workerData } = require('node:worker_threads');
+         require('@arksaw/docs-kit').compileProject(workerData).then((b) => parentPort.postMessage(JSON.parse(JSON.stringify(b))));\`,
+         { eval: true, workerData: ${JSON.stringify(root)} });
+       const timer = setTimeout(() => { w.terminate(); console.log('timeout'); }, 20000);
+       w.on('message', (b) => { clearTimeout(timer); console.log(JSON.stringify([b.ok, b.order, b.pages[0].html.includes('ak-hl-')])); w.terminate(); });
+       w.on('error', (e) => { clearTimeout(timer); console.log('error ' + e.message); });`,
+    ]);
+    expect(JSON.parse(out)).toEqual([true, [''], true]);
+  });
+
   it('loads with import', () => {
     const out = node(['--input-type=module', '-e', `import { compileProject, FORMAT_VERSION } from '@arksaw/docs-kit'; console.log(typeof compileProject, FORMAT_VERSION);`]);
     expect(out.trim()).toBe('function 1');

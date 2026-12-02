@@ -10,11 +10,13 @@
 import { createHash } from 'node:crypto';
 import type { ChildNode, Element } from 'domhandler';
 import { parseDocument } from 'htmlparser2';
-import postcss, { type AtRule, type ChildNode as CssNode, type Root, type Rule } from 'postcss';
+import postcss, { type ChildNode as CssNode, type Declaration, type Root, type Rule } from 'postcss';
 import { escapeHtml } from '../util';
 
 const MAX_SVG_BYTES = 1_000_000;
 const MAX_ELEMENTS = 20_000;
+const MAX_DEPTH = 200;
+const MAX_CSS_NESTING = 16;
 
 const ELEMENTS = new Set([
   'svg', 'g', 'defs', 'title', 'desc', 'style', 'symbol', 'use', 'path', 'rect', 'circle', 'ellipse',
@@ -49,7 +51,7 @@ const ATTRIBUTES = new Set([
   'unicode-bidi', 'clip-path', 'clip-rule', 'mask', 'filter', 'marker-start', 'marker-mid',
   'marker-end', 'stop-color', 'stop-opacity', 'shape-rendering', 'text-rendering', 'image-rendering',
   'color-interpolation', 'color-interpolation-filters', 'flood-color', 'flood-opacity',
-  'lighting-color', 'paint-order', 'vector-effect', 'overflow', 'white-space', 'transform-origin',
+  'lighting-color', 'paint-order', 'vector-effect', 'white-space', 'transform-origin',
   'transform-box',
   // filter primitives
   'in', 'in2', 'result', 'stdDeviation', 'mode', 'operator', 'k1', 'k2', 'k3', 'k4', 'values',
@@ -60,16 +62,52 @@ const ATTRIBUTES = new Set([
   'pointsAtX', 'pointsAtY', 'pointsAtZ', 'limitingConeAngle', 'z',
 ]);
 
+/**
+ * Attributes allowed on the root <svg>. Nothing that sizes, moves, clips or hides the diagram's
+ * own box (width, height, style, overflow, transform, display...): CSS sizes the root, and the
+ * root must stay inside its figure.
+ */
+const ROOT_ATTRIBUTES = new Set([
+  'id', 'class', 'lang', 'xml:space', 'xml:lang', 'viewBox', 'preserveAspectRatio', 'aria-labelledby',
+  'aria-describedby', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-variant',
+  'font-stretch', 'letter-spacing', 'word-spacing', 'fill', 'fill-opacity', 'fill-rule', 'stroke',
+  'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray',
+  'stroke-dashoffset', 'stroke-opacity', 'color', 'text-anchor', 'dominant-baseline',
+  'shape-rendering', 'text-rendering', 'color-interpolation', 'color-interpolation-filters',
+  'paint-order', 'direction', 'writing-mode', 'unicode-bidi',
+]);
+
 /** Attributes holding references to other elements, rewritten with the id prefix. */
 const ID_LIST_ATTRS = new Set(['aria-labelledby', 'aria-describedby']);
 
-/** CSS properties that could move the diagram out of its box or over the host page. */
-const BLOCKED_PROPERTIES = /^(position|z-index|inset(-.*)?|top|right|bottom|left|float|content|cursor|pointer-events|behavior|-moz-binding|src|animation.*|transition.*)$/i;
+/**
+ * CSS properties never allowed: anything that positions, offsets, overflows, sizes the page,
+ * loads, animates or changes interaction. Applies to every element of the diagram.
+ */
+const BLOCKED_PROPERTIES =
+  /^(position|z-index|inset(-.*)?|top|right|bottom|left|float|clear|margin(-.*)?|padding(-.*)?|offset(-.*)?|overflow(-.*)?|contain|content|cursor|pointer-events|behavior|-moz-binding|src|animation(-.*)?|transition(-.*)?|zoom|will-change|appearance|-webkit-.*|-moz-.*|-ms-.*|mix-blend-mode|isolation|backdrop-filter|container(-.*)?|anchor-.*|position-.*|view-transition-.*)$/i;
 
-/** Values that load, run or obfuscate something. url() is handled separately. */
-const BLOCKED_VALUE = /\\|expression\s*\(|javascript:|vbscript:|data:|@import|image-set\s*\(|(?:^|[^-\w])image\s*\(|cross-fade\s*\(|element\s*\(|-webkit-image-set|\burl\s*\(\s*['"]?\s*[^#'"\s)]/i;
+/**
+ * CSS properties allowed in rules that can match the root <svg> itself: custom properties and
+ * paint and text properties. Nothing that sizes, moves or transforms the root's box.
+ */
+const ROOT_PROPERTIES =
+  /^(--[\w-]+|color|fill(-opacity|-rule)?|stroke(-.*)?|font(-.*)?|text-anchor|text-rendering|dominant-baseline|letter-spacing|word-spacing|line-height|paint-order|shape-rendering|color-interpolation(-filters)?|direction|writing-mode|unicode-bidi|opacity)$/i;
 
-const LOCAL_URL = /\burl\(\s*(['"]?)#([A-Za-z_][\w.:-]*)\1\s*\)/g;
+/** CSS functions allowed in values (and attribute values). url() is further limited to #id. */
+const ALLOWED_FUNCTIONS = new Set([
+  'var', 'calc', 'min', 'max', 'clamp', 'rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch', 'oklab',
+  'oklch', 'color', 'color-mix', 'url', 'translate', 'translatex', 'translatey', 'translatez',
+  'translate3d', 'scale', 'scalex', 'scaley', 'scalez', 'scale3d', 'rotate', 'rotatex', 'rotatey',
+  'rotatez', 'rotate3d', 'skew', 'skewx', 'skewy', 'matrix', 'matrix3d', 'perspective',
+  'cubic-bezier', 'steps', 'circle', 'ellipse', 'polygon', 'inset', 'path',
+]);
+
+/** Text that loads, runs or obfuscates something, whatever function holds it. */
+const BLOCKED_VALUE = /\\|javascript:|vbscript:|data:|@import|<|\/\*/i;
+
+const FUNCTION_CALL = /(-?[a-zA-Z_][\w-]*)?\s*\(/g;
+const LOCAL_URL = /\burl\(\s*(['"]?)#([A-Za-z_][\w.:-]*)\1\s*\)/gi;
 const LOCAL_HREF = /^#([A-Za-z_][\w.:-]*)$/;
 
 export interface InlineSvgResult {
@@ -83,38 +121,39 @@ interface Context {
   scope: string;
   ids: Map<string, string>;
   removed: Set<string>;
-  count: number;
 }
 
 /**
  * Sanitise an SVG file's text and return markup ready to inline into HTML, with the light/dark
- * handling of the Python builder's theme_svg_css. `alt` becomes the accessible name.
+ * handling of the Python builder's theme_svg_css. `alt` becomes the accessible name. Never
+ * throws: anything unexpected becomes `error`.
  */
 export function inlineSvg(source: string, alt: string): InlineSvgResult {
+  try {
+    return inlineSvgUnsafe(source, alt);
+  } catch (err) {
+    const message = err instanceof RangeError ? 'SVG is nested too deeply' : `cannot process SVG: ${err instanceof Error ? err.message : String(err)}`;
+    return { html: '', removed: [], error: message };
+  }
+}
+
+function inlineSvgUnsafe(source: string, alt: string): InlineSvgResult {
   if (Buffer.byteLength(source) > MAX_SVG_BYTES) {
     return { html: '', removed: [], error: `SVG is larger than ${MAX_SVG_BYTES / 1_000_000} MB` };
   }
-  let doc;
-  try {
-    doc = parseDocument(source, { xmlMode: true, decodeEntities: true, recognizeCDATA: true });
-  } catch (err) {
-    return { html: '', removed: [], error: `cannot parse SVG: ${String(err)}` };
-  }
+  const doc = parseDocument(source, { xmlMode: true, decodeEntities: true, recognizeCDATA: true });
   const root = doc.children.find((n): n is Element => n.type === 'tag');
   if (!root || root.name !== 'svg') {
     return { html: '', removed: [], error: 'not an SVG document (the root element must be <svg>)' };
   }
 
   const scope = `ak-svg-${createHash('sha256').update(source).digest('hex').slice(0, 10)}`;
-  const ctx: Context = { scope, ids: new Map(), removed: new Set(), count: 0 };
-  collectIds(root, ctx);
+  const ctx: Context = { scope, ids: new Map(), removed: new Set() };
+  // One iterative pass bounds depth and size before anything recursive runs, and collects ids.
+  const problem = survey(root, ctx);
+  if (problem) return { html: '', removed: [], error: problem };
 
-  let body: string;
-  try {
-    body = serializeChildren(root, ctx);
-  } catch (err) {
-    return { html: '', removed: [], error: String(err instanceof Error ? err.message : err) };
-  }
+  const body = serializeChildren(root, ctx);
   const attrs = serializeAttributes(root, ctx, true);
   const classes = [scope];
   const label = alt ? ` role="img" aria-label="${escapeHtml(alt)}"` : ' aria-hidden="true"';
@@ -125,12 +164,23 @@ export function inlineSvg(source: string, alt: string): InlineSvgResult {
   return { html, removed: [...ctx.removed].sort() };
 }
 
-function collectIds(node: Element, ctx: Context): void {
-  const id = node.attribs.id;
-  if (id && /^[A-Za-z_][\w.:-]*$/.test(id) && ELEMENTS.has(node.name)) {
-    ctx.ids.set(id, `${ctx.scope}-${id}`);
+/** Walk the tree without recursion: limit depth and node count, and collect ids to prefix. */
+function survey(root: Element, ctx: Context): string | null {
+  const stack: { node: ChildNode; depth: number }[] = [{ node: root, depth: 0 }];
+  let count = 0;
+  while (stack.length) {
+    const { node, depth } = stack.pop()!;
+    if (++count > MAX_ELEMENTS) return `SVG has more than ${MAX_ELEMENTS} nodes`;
+    if (depth > MAX_DEPTH) return `SVG is nested more than ${MAX_DEPTH} levels deep`;
+    if (node.type !== 'tag' && node.type !== 'script' && node.type !== 'style' && node.type !== 'cdata') continue;
+    if (node.type !== 'cdata') {
+      const el = node as Element;
+      const id = el.attribs.id;
+      if (id && /^[A-Za-z_][\w.:-]*$/.test(id) && ELEMENTS.has(el.name)) ctx.ids.set(id, `${ctx.scope}-${id}`);
+    }
+    for (const child of node.children) stack.push({ node: child as ChildNode, depth: depth + 1 });
   }
-  for (const child of node.children) if (child.type === 'tag') collectIds(child, ctx);
+  return null;
 }
 
 function serializeChildren(node: Element, ctx: Context): string {
@@ -140,7 +190,6 @@ function serializeChildren(node: Element, ctx: Context): string {
 }
 
 function serializeNode(node: ChildNode, ctx: Context): string {
-  if (++ctx.count > MAX_ELEMENTS) throw new Error(`SVG has more than ${MAX_ELEMENTS} nodes`);
   switch (node.type) {
     case 'text':
       return escapeText(node.data);
@@ -186,8 +235,8 @@ function serializeAttributes(el: Element, ctx: Context, isRoot: boolean): string
     if (name === 'xmlns' || name.startsWith('xmlns:') || name === 'version') continue;
     if (isRoot && (name === 'width' || name === 'height')) continue; // CSS sizes it instead
     if (isRoot && (name === 'role' || name === 'aria-label' || name === 'aria-hidden')) continue;
-    if (!ATTRIBUTES.has(name)) {
-      ctx.removed.add(/^on/i.test(name) ? `event handler ${name}` : `attribute ${name}`);
+    if (!(isRoot ? ROOT_ATTRIBUTES : ATTRIBUTES).has(name)) {
+      ctx.removed.add(/^on/i.test(name) ? `event handler ${name}` : `attribute ${name}${isRoot ? ' on the root <svg>' : ''}`);
       continue;
     }
     let value = rawValue;
@@ -227,53 +276,94 @@ function serializeAttributes(el: Element, ctx: Context, isRoot: boolean): string
   return out;
 }
 
-/** Rewrite url(#id) references; return null for anything that leaves the document. */
+/**
+ * Allow only listed CSS functions, url() only as url(#id) (rewritten with the id prefix), and
+ * nothing that loads or obfuscates. Returns null to drop the value.
+ */
 function cleanValue(value: string, ctx: Context): string | null {
   if (BLOCKED_VALUE.test(value)) return null;
+  for (const m of value.matchAll(FUNCTION_CALL)) {
+    const name = (m[1] ?? '').toLowerCase();
+    if (!name) continue; // a bare parenthesis, as in calc((1 + 2) * 3)
+    if (!ALLOWED_FUNCTIONS.has(name)) return null;
+  }
   const rewritten = value.replace(LOCAL_URL, (_, _q: string, id: string) => `url(#${ctx.ids.get(id) ?? `${ctx.scope}-${id}`})`);
+  // Any url() left is not a plain local reference.
   if (/\burl\s*\(/i.test(rewritten.replace(/\burl\(#[\w.:-]+\)/g, ''))) return null;
   return rewritten;
 }
 
+function cleanDeclaration(decl: Declaration, ctx: Context): boolean {
+  if (BLOCKED_PROPERTIES.test(decl.prop) || !/^(--)?[a-zA-Z][\w-]*$/.test(decl.prop)) {
+    ctx.removed.add(`CSS property ${decl.prop.slice(0, 40)}`);
+    return false;
+  }
+  const clean = cleanValue(decl.value, ctx);
+  if (clean === null) {
+    ctx.removed.add(`CSS value ${decl.prop}: ${decl.value.slice(0, 40)}`);
+    return false;
+  }
+  decl.value = clean;
+  decl.important = false;
+  return true;
+}
+
+/** Keep only clean declarations in a rule: no comments, no nested rules or at-rules. */
+function keepDeclarationsOnly(container: Rule, ctx: Context): void {
+  for (const node of [...(container.nodes ?? [])]) {
+    if (node.type === 'decl') {
+      if (!cleanDeclaration(node, ctx)) node.remove();
+    } else {
+      if (node.type === 'rule' || node.type === 'atrule') ctx.removed.add('nested CSS rule');
+      node.remove();
+    }
+  }
+}
+
+function cssNesting(css: string): number {
+  let depth = 0;
+  let max = 0;
+  for (const ch of css) {
+    if (ch === '{') max = Math.max(max, ++depth);
+    else if (ch === '}') depth--;
+  }
+  return max;
+}
+
 function sanitizeDeclarations(style: string, ctx: Context): string {
-  let root: Root;
+  if (/[{}]/.test(style)) {
+    ctx.removed.add('style attribute with nested rules');
+    return '';
+  }
+  let rule: Rule | undefined;
   try {
-    root = postcss.parse(`a{${style}}`);
+    const first = postcss.parse(`a{${style}}`).first;
+    rule = first?.type === 'rule' ? first : undefined;
   } catch {
+    rule = undefined;
+  }
+  if (!rule) {
     ctx.removed.add('unparseable style attribute');
     return '';
   }
-  const rule = root.first as Rule | undefined;
-  if (!rule || rule.type !== 'rule') return '';
-  cleanDeclarations(rule, ctx);
+  keepDeclarationsOnly(rule, ctx);
   return rule.nodes.map((n) => n.toString()).join('; ');
 }
 
-function cleanDeclarations(container: Rule | AtRule | Root, ctx: Context): void {
-  container.each((node) => {
-    if (node.type === 'comment') {
-      node.remove();
-    } else if (node.type === 'decl') {
-      if (BLOCKED_PROPERTIES.test(node.prop) || /[\\]/.test(node.prop)) {
-        ctx.removed.add(`CSS property ${node.prop}`);
-        node.remove();
-        return;
-      }
-      const clean = cleanValue(node.value, ctx);
-      if (clean === null) {
-        ctx.removed.add(`CSS value ${node.prop}: ${node.value.slice(0, 40)}`);
-        node.remove();
-        return;
-      }
-      node.value = clean;
-      node.important = false;
-    } else if (node.type !== 'rule' && node.type !== 'atrule') {
-      (node as CssNode).remove();
-    }
-  });
+function sanitizeStylesheet(css: string, ctx: Context): string {
+  try {
+    return sanitizeStylesheetUnsafe(css, ctx);
+  } catch {
+    ctx.removed.add('unprocessable <style>');
+    return '';
+  }
 }
 
-function sanitizeStylesheet(css: string, ctx: Context): string {
+function sanitizeStylesheetUnsafe(css: string, ctx: Context): string {
+  if (cssNesting(css) > MAX_CSS_NESTING) {
+    ctx.removed.add('<style> nested too deeply');
+    return '';
+  }
   let root: Root;
   try {
     root = postcss.parse(css);
@@ -281,48 +371,66 @@ function sanitizeStylesheet(css: string, ctx: Context): string {
     ctx.removed.add('unparseable <style>');
     return '';
   }
-  root.walkComments((c) => {
-    c.remove();
-  });
-  // Only @media and @supports blocks of plain rules are kept.
-  root.walkAtRules((at) => {
-    if (!/^(media|supports)$/i.test(at.name) || /[\\]|url\s*\(/i.test(at.params)) {
-      ctx.removed.add(`@${at.name}`);
-      at.remove();
+  // Top level: rules, and @media/@supports blocks holding only rules.
+  for (const node of [...root.nodes]) {
+    if (node.type === 'rule') continue;
+    if (node.type === 'atrule' && /^(media|supports)$/i.test(node.name) && !/[\\]|url\s*\(|[{}]/i.test(node.params)) {
+      for (const child of [...(node.nodes ?? [])]) {
+        if (child.type !== 'rule') {
+          if (child.type !== 'comment') ctx.removed.add(child.type === 'atrule' ? `@${child.name}` : 'CSS outside a rule');
+          child.remove();
+        }
+      }
+      continue;
     }
-  });
-  root.walkDecls((decl) => {
-    if (decl.parent?.type === 'root' || decl.parent?.type === 'atrule') {
-      decl.remove();
-    }
-  });
+    if (node.type === 'atrule') ctx.removed.add(`@${node.name}`);
+    node.remove();
+  }
+  const rules: Rule[] = [];
   root.walkRules((rule) => {
-    cleanDeclarations(rule, ctx);
-    if (/\\/.test(rule.selector)) {
-      ctx.removed.add('CSS rule with an escaped selector');
-      rule.remove();
-      return;
-    }
-    rule.selectors = rule.selectors.flatMap((sel) => scopeSelector(sel, ctx));
+    rules.push(rule);
   });
+  for (const rule of rules) scopeRule(rule, ctx);
   themeDarkBlocks(root);
   return root.toString();
 }
 
+const COMBINATOR_START = /^[>+~]/;
+const PSEUDO_ELEMENT = /::|:(before|after|first-line|first-letter|marker|placeholder|selection|backdrop)\b/i;
+
 /**
- * Limit a selector to the diagram: descendants of the diagram's root, or the root itself. The
- * scope uses :where() so specificity, and so the diagram's own cascade, is unchanged.
+ * Limit a rule to the diagram. Every selector becomes `:where(.scope) sel`, which matches only
+ * descendants of the diagram's root; rules whose selectors could match the root itself get a
+ * second copy `sel:where(.scope)` holding only the properties allowed on the root. :where()
+ * keeps specificity, and so the diagram's own cascade, unchanged.
  */
-function scopeSelector(selector: string, ctx: Context): string[] {
-  const sel = selector
-    .trim()
-    .replace(/#([A-Za-z_][\w-]*)/g, (m, id: string) => (ctx.ids.has(id) ? `#${ctx.ids.get(id)}` : m));
-  const scope = `:where(.${ctx.scope})`;
-  const out = [`${scope} ${sel}`];
-  if (!/::|:(before|after|first-line|first-letter|marker|placeholder|selection)\b|[>+~]\s*$/i.test(sel)) {
-    out.push(`${sel}${scope}`);
+function scopeRule(rule: Rule, ctx: Context): void {
+  keepDeclarationsOnly(rule, ctx);
+  const selectors: string[] = [];
+  for (const raw of rule.selectors) {
+    const sel = raw.trim();
+    // A selector that starts with a combinator would apply to the root's siblings; '&' nests;
+    // escapes could hide either.
+    if (!sel || COMBINATOR_START.test(sel) || /[&\\]|:host|::slotted|::part/i.test(sel)) {
+      ctx.removed.add(`CSS selector ${sel.slice(0, 40)}`);
+      continue;
+    }
+    selectors.push(sel.replace(/#([A-Za-z_][\w-]*)/g, (m, id: string) => (ctx.ids.has(id) ? `#${ctx.ids.get(id)}` : m)));
   }
-  return out;
+  if (!selectors.length || !rule.nodes.length) {
+    rule.remove();
+    return;
+  }
+  const scope = `:where(.${ctx.scope})`;
+  const rootSelectors = selectors.filter((s) => !PSEUDO_ELEMENT.test(s) && !/[>+~]\s*$/.test(s)).map((s) => `${s}${scope}`);
+  rule.selectors = selectors.map((s) => `${scope} ${s}`);
+  if (!rootSelectors.length) return;
+  const rootRule = rule.clone();
+  rootRule.selectors = rootSelectors;
+  for (const decl of [...(rootRule.nodes ?? [])]) {
+    if (decl.type === 'decl' && !ROOT_PROPERTIES.test(decl.prop)) decl.remove();
+  }
+  if (rootRule.nodes.length) rule.after(rootRule);
 }
 
 const DARK = /prefers-color-scheme\s*:\s*dark/i;

@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { Diagnostic } from '../types';
 import { formatDiagnostic } from '../util';
-import { describeError, publishToken, readError, request } from './api';
+import { describeError, NetworkError, publishToken, readError, request } from './api';
 import { packBundle } from './bundle';
 import { printDiagnostics, runCheck, summary } from './check';
 import { CliError, type Context } from './context';
@@ -75,25 +75,54 @@ export async function publishCommand(ctx: Context, root: string, site: string, o
             : '';
     throw new CliError(`publish rejected: ${describeError(e)}${hint}`);
   }
-  const accepted = (await res.json()) as { buildId: string; statusUrl: string };
+  const accepted = (await res.json().catch(() => null)) as { buildId?: unknown; statusUrl?: unknown } | null;
+  if (!accepted || typeof accepted.buildId !== 'string' || !accepted.buildId || (accepted.statusUrl !== undefined && typeof accepted.statusUrl !== 'string')) {
+    throw new CliError('the site accepted the bundle but returned an unexpected response');
+  }
   ctx.err(`build ${accepted.buildId} accepted\n`);
 
-  // 4. Poll until live or failed.
+  // 4. Poll until live or failed. Network errors, 5xx and 429 are retried with backoff until
+  // the deadline; an expired GitHub OIDC token is replaced once.
   const interval = opts.pollInterval ?? 2000;
   const deadline = Date.now() + (opts.timeout ?? 30 * 60 * 1000);
   let last = '';
-  const statusUrl = new URL(accepted.statusUrl || `/api/v1/builds/${accepted.buildId}`, `${site}/`).toString();
+  let failures = 0;
+  let refreshed = false;
+  let pollToken = token;
+  const statusUrl = new URL((accepted.statusUrl as string | undefined) || `/api/v1/builds/${encodeURIComponent(accepted.buildId)}`, `${site}/`).toString();
+  const giveUp = () => new CliError(`gave up waiting for build ${accepted.buildId}; it may still finish (${statusUrl})`);
   for (;;) {
-    const poll = await request(ctx, site, 'GET', statusUrl, { token });
+    let poll: Response | null = null;
+    try {
+      poll = await request(ctx, site, 'GET', statusUrl, { token: pollToken });
+    } catch (err) {
+      if (!(err instanceof NetworkError)) throw err;
+    }
+    if (poll && poll.status === 401 && source === 'github-oidc' && !refreshed) {
+      refreshed = true;
+      pollToken = (await publishToken(ctx, site, opts.token)).token;
+      continue;
+    }
+    if (!poll || poll.status >= 500 || poll.status === 429) {
+      failures++;
+      const why = poll ? `${poll.status}` : 'no connection';
+      if (Date.now() > deadline) throw giveUp();
+      const wait = Math.min(30_000, interval * 2 ** Math.min(failures, 5));
+      ctx.err(`  status check failed (${why}); retrying in ${Math.round(wait / 1000)} s\n`);
+      await ctx.sleep(wait);
+      continue;
+    }
     if (!poll.ok) throw new CliError(`cannot read the build status: ${describeError(await readError(poll))}`);
-    const status = (await poll.json()) as BuildStatus;
+    failures = 0;
+    refreshed = false;
+    const status = parseBuildStatus(await poll.json().catch(() => null));
+    if (!status) throw new CliError(`the site returned an unexpected build status response from ${statusUrl}`);
     if (status.status !== last && status.status !== 'live') {
       ctx.err(`  ${status.status.replace('_', ' ')}\n`);
       last = status.status;
     }
     if (status.status === 'live' || status.status === 'failed') {
-      const diags = status.diagnostics ?? [];
-      for (const d of diags) ctx.out(`${formatDiagnostic(d)}\n`);
+      for (const d of status.diagnostics) ctx.out(`${formatDiagnostic(d)}\n`);
       if (status.status === 'failed') {
         ctx.err(`build ${status.buildId} failed; the live docs are unchanged\n`);
         return 1;
@@ -101,7 +130,29 @@ export async function publishCommand(ctx: Context, root: string, site: string, o
       ctx.err(`live${status.url ? `: ${status.url}` : ''}\n`);
       return 0;
     }
-    if (Date.now() > deadline) throw new CliError(`gave up waiting for build ${accepted.buildId}; it may still finish (${statusUrl})`);
+    if (Date.now() > deadline) throw giveUp();
     await ctx.sleep(interval);
   }
+}
+
+const STATUSES = new Set(['queued', 'compiling', 'processing_media', 'live', 'failed']);
+
+/** Validate a build status response; null when it is not one. Malformed diagnostics are dropped. */
+export function parseBuildStatus(body: unknown): (Required<Pick<BuildStatus, 'buildId' | 'status'>> & { diagnostics: Diagnostic[]; url?: string }) | null {
+  if (!body || typeof body !== 'object') return null;
+  const b = body as Record<string, unknown>;
+  if (typeof b.status !== 'string' || !STATUSES.has(b.status)) return null;
+  const diagnostics = Array.isArray(b.diagnostics)
+    ? (b.diagnostics as unknown[]).filter((d): d is Diagnostic => {
+        if (!d || typeof d !== 'object') return false;
+        const x = d as Record<string, unknown>;
+        return (x.severity === 'error' || x.severity === 'warning') && typeof x.code === 'string' && typeof x.message === 'string' && typeof x.file === 'string' && (x.line === undefined || typeof x.line === 'number');
+      })
+    : [];
+  return {
+    buildId: typeof b.buildId === 'string' ? b.buildId : '',
+    status: b.status as BuildStatus['status'],
+    diagnostics,
+    ...(typeof b.url === 'string' ? { url: b.url } : {}),
+  };
 }

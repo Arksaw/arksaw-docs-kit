@@ -195,18 +195,18 @@ export function pageShell(p: PageShell): string {
 <link rel="stylesheet" href="${p.assetsHref}site.css">
 </head>
 <body>
-<a class="skip-link" href="#content">Skip to content</a>
+<a class="skip-link" href="#ak-preview-content">Skip to content</a>
 <header class="site-header">
-<button class="icon-button nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Menu">${ICONS.menu}</button>
+<button class="icon-button nav-toggle" type="button" aria-controls="ak-preview-nav" aria-expanded="false" aria-label="Menu">${ICONS.menu}</button>
 <a class="site-name" href="${p.homeHref}">${p.siteName}</a>
 <span class="preview-badge">local preview</span>
 <button class="icon-button theme-toggle" type="button" aria-label="Toggle light and dark theme">${ICONS.moon}${ICONS.sun}</button>
 </header>
 <div class="layout${p.toc ? ' has-toc' : ''}">
-<nav class="site-nav" id="site-nav" aria-label="Documents">
+<nav class="site-nav" id="ak-preview-nav" aria-label="Documents">
 ${p.nav}
 </nav>
-<main id="content">
+<main id="ak-preview-content">
 ${p.body}
 ${p.pager}
 </main>

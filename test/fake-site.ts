@@ -50,6 +50,18 @@ export class FakeSite {
   failPatches = new Set<number>();
   patchCalls = 0;
   log: string[] = [];
+  /** Answer the next N build status polls with 503. */
+  statusFailures = 0;
+  /** Replace the build status response body. */
+  statusBody: unknown = undefined;
+  /** Answer every PATCH with 409, reporting the offset the client sent. */
+  patchConflictForever = false;
+  /** Return this instead of a real asset id. */
+  assetIdOverride: string | undefined = undefined;
+  /** Answer the next N completes with 409 in_progress. */
+  completeInProgress = 0;
+  completeCalls = 0;
+  statusPolls = 0;
 
   async start(): Promise<void> {
     this.server = createServer((req, res) => {
@@ -155,6 +167,12 @@ export class FakeSite {
     }
     const buildMatch = /^\/api\/v1\/builds\/([^/]+)$/.exec(p);
     if (req.method === 'GET' && buildMatch) {
+      this.statusPolls++;
+      if (this.statusFailures > 0) {
+        this.statusFailures--;
+        return this.json(res, 503, { error: 'unavailable', message: 'try later' });
+      }
+      if (this.statusBody !== undefined) return this.json(res, 200, this.statusBody);
       const b = this.builds.get(buildMatch[1]!);
       if (!b) return this.json(res, 404, { error: 'not_found', message: 'no build' });
       b.polls++;
@@ -194,6 +212,9 @@ export class FakeSite {
         req.socket.destroy();
         return;
       }
+      if (this.patchConflictForever) {
+        return this.json(res, 409, { error: 'offset_mismatch', message: 'wrong offset' }, { 'Upload-Offset': String(upload.data.length) });
+      }
       if (Number(req.headers['upload-offset']) !== upload.data.length) {
         return this.json(res, 409, { error: 'offset_mismatch', message: 'wrong offset' }, { 'Upload-Offset': String(upload.data.length) });
       }
@@ -203,11 +224,16 @@ export class FakeSite {
       return;
     }
     if (upload && req.method === 'POST' && up![2]) {
+      this.completeCalls++;
+      if (this.completeInProgress > 0) {
+        this.completeInProgress--;
+        return this.json(res, 409, { error: 'in_progress', message: 'still verifying' });
+      }
       const sha = createHash('sha256').update(upload.data).digest('hex');
       if (upload.data.length !== upload.bytes || sha !== upload.sha256) {
         return this.json(res, 422, { error: 'checksum_mismatch', message: 'size or sha256 differs' });
       }
-      const assetId = randomUUID();
+      const assetId = this.assetIdOverride ?? randomUUID();
       this.assetsBySha.set(sha, assetId);
       return this.json(res, 200, { assetId });
     }

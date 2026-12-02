@@ -216,7 +216,7 @@ Base path `/api/v1`. JSON unless stated. Errors are `{ "error": "<code>", "messa
 1. **GitHub Actions OIDC token** (a JWT). The site verifies the signature against
    `https://token.actions.githubusercontent.com/.well-known/jwks`, issuer
    `https://token.actions.githubusercontent.com`, and audience equal to the site's public URL
-   (`SITE_URL`, e.g. `https://arksaw.com`). It then requires a registered repository whose
+   (`SITE_URL`, e.g. `https://projects.arksaw.com`). It then requires a registered repository whose
    `owner/name` matches the `repository` claim and whose branch matches `ref`
    (`refs/heads/<branch>`). The first accepted publish pins the numeric `repository_id` claim on
    the registration; afterwards the id must match. Grants: publish for that repository's project
@@ -259,7 +259,9 @@ printing the diagnostics.
   `Upload-Offset: <n>` equal to the server's current offset → `204` with the new `Upload-Offset`.
   `409 offset_mismatch` otherwise.
 - `POST /api/v1/media/uploads/:uploadId/complete` → `200 { assetId }` after the server verifies
-  the size and sha256. `422 checksum_mismatch` otherwise.
+  the size and sha256. `422 checksum_mismatch` otherwise. `409 in_progress` while the server is
+  still verifying a completed upload: the client waits and repeats the same request (it does not
+  restart the upload).
 
 Chunks are at most 8 MB so they pass through the ingress.
 

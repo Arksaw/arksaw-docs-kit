@@ -4,7 +4,7 @@ nav_order: 0
 
 # docs-kit
 
-docs-kit is the shared documentation toolkit for Arksaw projects. Each project keeps its docs and updates in its own repository as Markdown; docs-kit checks them, previews them, and publishes them to arksaw.com. The site compiles every published bundle with the same compiler, so a page that passes `arksaw-docs check` on a laptop or in CI renders the same way on the site.
+docs-kit is the shared documentation toolkit for Arksaw projects. Each project keeps its docs and updates in its own repository as Markdown; docs-kit checks them, previews them, and publishes them to projects.arksaw.com. The site compiles every published bundle with the same compiler, so a page that passes `arksaw-docs check` on a laptop or in CI renders the same way on the site.
 
 It is one package, `@arksaw/docs-kit`, used three ways:
 

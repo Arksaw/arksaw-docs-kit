@@ -3,6 +3,7 @@
 
 import { isIsoDate, type Diagnostics } from '../util';
 import { parseYaml } from '../compiler/yaml';
+import { compileSafePattern, ValueTooLongError, type SafePattern } from '../safe-regex';
 import { PRESETS, PRESET_NAMES } from './presets';
 
 export type FieldType = 'string' | 'number' | 'integer' | 'boolean' | 'date' | 'list';
@@ -12,7 +13,7 @@ export interface FieldSpec {
   type: FieldType;
   required: boolean;
   enum?: (string | number)[];
-  pattern?: RegExp;
+  pattern?: SafePattern;
   description?: string;
 }
 
@@ -23,7 +24,7 @@ export interface HeadingSpec {
 }
 
 export interface PageSchema {
-  filename?: RegExp;
+  filename?: SafePattern;
   exclude: string[];
   fields: Record<string, FieldSpec>;
   additionalFields: boolean;
@@ -60,11 +61,9 @@ function parsePageSchema(raw: unknown, report: Report, base: string[]): Partial<
   if (obj.filename !== undefined) {
     if (typeof obj.filename !== 'string') report('"filename" must be a regular expression string', [...base, 'filename']);
     else {
-      try {
-        out.filename = new RegExp(obj.filename, 'u');
-      } catch (err) {
-        report(`"filename" is not a valid regular expression: ${(err as Error).message}`, [...base, 'filename']);
-      }
+      const compiled = compileSafePattern(obj.filename);
+      if (compiled.ok) out.filename = compiled.pattern;
+      else report(`"filename" is not a usable regular expression: ${compiled.error}`, [...base, 'filename']);
     }
   }
   if (obj.exclude !== undefined) {
@@ -102,11 +101,9 @@ function parsePageSchema(raw: unknown, report: Report, base: string[]): Partial<
           } else field.enum = s.enum as (string | number)[];
         }
         if (s.pattern !== undefined) {
-          try {
-            field.pattern = new RegExp(String(s.pattern), 'u');
-          } catch (err) {
-            report(`field "${name}": "pattern" is not a valid regular expression: ${(err as Error).message}`, [...at, 'pattern']);
-          }
+          const compiled = compileSafePattern(String(s.pattern));
+          if (compiled.ok) field.pattern = compiled.pattern;
+          else report(`field "${name}": "pattern" is not a usable regular expression: ${compiled.error}`, [...at, 'pattern']);
         }
         if (typeof s.description === 'string') field.description = s.description;
         out.fields[name] = field;
@@ -142,7 +139,11 @@ function parsePageSchema(raw: unknown, report: Report, base: string[]): Partial<
     if (!n || typeof n !== 'object' || Array.isArray(n)) report('"new" must be a mapping', [...base, 'new']);
     else {
       out.new = { frontMatter: {} };
-      if (typeof n.file === 'string') out.new.file = n.file;
+      if (typeof n.file === 'string') {
+        const problem = fileTemplateProblem(n.file);
+        if (problem) report(`"new.file" ${problem}`, [...base, 'new', 'file']);
+        else out.new.file = n.file;
+      }
       if (typeof n.title === 'string') out.new.title = n.title;
       if (n.frontMatter && typeof n.frontMatter === 'object' && !Array.isArray(n.frontMatter)) {
         out.new.frontMatter = n.frontMatter as Record<string, unknown>;
@@ -174,6 +175,18 @@ function completeSchema(parts: Partial<PageSchema>[]): PageSchema {
     if (p.new) schema.new = { ...schema.new, ...p.new, frontMatter: { ...schema.new.frontMatter, ...p.new.frontMatter } };
   }
   return schema;
+}
+
+/**
+ * Why a `new.file` template (or a file name filled from one) is not a plain .md file name inside
+ * the section, or null when it is.
+ */
+export function fileTemplateProblem(name: string): string | null {
+  if (/[/\\]/.test(name)) return 'must be a file name, not a path (no "/" or "\\")';
+  if (name.startsWith('.')) return 'must not start with "."';
+  if (!name.toLowerCase().endsWith('.md')) return 'must end in ".md"';
+  if (name.length > 200) return 'is too long';
+  return null;
 }
 
 const presetCache = new Map<string, Partial<PageSchema>>();
@@ -275,9 +288,18 @@ const TYPE_NAMES: Record<FieldType, string> = {
   list: 'a list of strings',
 };
 
+function safeTest(pattern: SafePattern, value: string): boolean {
+  try {
+    return pattern.test(value);
+  } catch (err) {
+    if (err instanceof ValueTooLongError) return false;
+    throw err;
+  }
+}
+
 export function validatePage(schema: PageSchema, page: PageForSchema, diags: Diagnostics): void {
   const { file } = page;
-  if (schema.filename && !schema.filename.test(page.fileName)) {
+  if (schema.filename && !safeTest(schema.filename, page.fileName)) {
     diags.error('schema.filename', `file name "${page.fileName}" does not match the section's pattern ${schema.filename.source}`, file, 1);
   }
 
@@ -303,7 +325,15 @@ export function validatePage(schema: PageSchema, page: PageForSchema, diags: Dia
     if (spec.pattern) {
       const values = Array.isArray(value) ? value : [value];
       for (const v of values) {
-        if (!spec.pattern.test(String(v))) diags.error('schema.field.pattern', `front matter field "${name}" does not match ${spec.pattern.source}`, file, line);
+        let matches: boolean;
+        try {
+          matches = spec.pattern.test(String(v));
+        } catch (err) {
+          if (!(err instanceof ValueTooLongError)) throw err;
+          diags.error('schema.field.pattern', `front matter field "${name}" is too long to check against its pattern (${err.message})`, file, line);
+          continue;
+        }
+        if (!matches) diags.error('schema.field.pattern', `front matter field "${name}" does not match ${spec.pattern.source}`, file, line);
       }
     }
   }
