@@ -6,36 +6,42 @@
 
 /** Bidi controls: ALM, LRM, RLM, LRE..RLO, LRI..PDI. */
 const BIDI = '\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069';
+const IS_BIDI = new RegExp(`[${BIDI}]`, 'u');
 
-/** Invisible in any text: zero-width space, non-joiner, joiner, word joiner, BOM, tag characters. */
-const HIDDEN = '\\u200b-\\u200d\\u2060\\ufeff\\u{e0000}-\\u{e007f}';
+/**
+ * Invisible: every format character (Cf: zero-width characters, word joiner, BOM, invisible
+ * operators, deprecated format controls, interlinear annotation, tag characters, musical
+ * formatting...) and every default-ignorable code point (variation selectors, combining grapheme
+ * joiner, Hangul fillers, Mongolian selectors...). Bidi controls are among them but become spaces.
+ */
+const INVISIBLE = '\\p{Cf}\\p{Default_Ignorable_Code_Point}';
 
-/** Invisible, and dropped from one-line values only: soft hyphen and variation selectors. */
-const HIDDEN_IN_LINES = '\\u00ad\\ufe00-\\ufe0f\\u{e0100}-\\u{e01ef}';
+/** Kept in bodies only, where they shape what is seen: soft hyphen and variation selectors. */
+// eslint-disable-next-line no-misleading-character-class -- selectors are listed on purpose
+const KEPT_IN_BODIES = /[­︀-️\u{e0100}-\u{e01ef}]/u;
 
 /** One-line values: every C0 (newline and tab included), DEL, C1, line separators and bidi controls. */
 const LINE_SPACE = new RegExp(`[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029${BIDI}]`, 'gu');
-// eslint-disable-next-line no-misleading-character-class -- joiners and selectors are listed one by one, on purpose
-const LINE_DROP = new RegExp(`[${HIDDEN}${HIDDEN_IN_LINES}]`, 'gu');
+const LINE_DROP = new RegExp(`[${INVISIBLE}]`, 'gu');
 
 /** Bodies (page and update sources, Mermaid): the same, except newline and tab, and all removed. */
-const BODY_DROP = new RegExp(`[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f${BIDI}${HIDDEN}]`, 'gu');
+const BODY_DROP = new RegExp(`[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f${INVISIBLE}]`, 'gu');
+const bodyDrop = (c: string) => (KEPT_IN_BODIES.test(c) ? c : '');
 
 /** Escaped in JSON output beyond what JSON.stringify escapes. */
-// eslint-disable-next-line no-misleading-character-class -- as above
-const JSON_UNSAFE = new RegExp(`[\\u007f-\\u009f\\u2028\\u2029${BIDI}${HIDDEN}${HIDDEN_IN_LINES}]`, 'gu');
+const JSON_UNSAFE = new RegExp(`[\\u007f-\\u009f\\u2028\\u2029${INVISIBLE}]`, 'gu');
 
 /** Fields whose value is a multi-line body. */
 const BODY_FIELDS = new Set(['markdown', 'content']);
 
 /** A one-line value: control characters become spaces, invisible ones are removed. */
 export function cleanLine(text: string): string {
-  return text.replace(LINE_DROP, '').replace(LINE_SPACE, ' ');
+  return text.replace(LINE_SPACE, ' ').replace(LINE_DROP, '');
 }
 
-/** A body: newline and tab kept, other control, bidi, zero-width and tag characters removed (CRLF becomes LF). */
+/** A body: newline and tab kept, other control and invisible characters removed, except soft hyphens and variation selectors. */
 export function cleanBody(text: string): string {
-  return text.replace(BODY_DROP, '');
+  return text.replace(BODY_DROP, bodyDrop);
 }
 
 /** A copy of a response with every string made safe: bodies by cleanBody, the rest by cleanLine. */
@@ -52,22 +58,41 @@ export function deepClean<T>(value: T, key = ''): T {
 
 /**
  * The last filter before the terminal: newline and tab pass; other C0, DEL, C1 and bidi controls
- * become spaces; zero-width and tag characters go; ESC passes only as the bold and dim sequences
- * the commands write when colour is on.
+ * become spaces; other invisible characters go, except soft hyphens and variation selectors (they
+ * can only come from a body); ESC passes only as the bold and dim sequences the commands write
+ * when colour is on.
  */
 export function cleanOutput(text: string, color: boolean): string {
-  const hidden = new RegExp(`[${HIDDEN}]`, 'gu');
+  const hidden = new RegExp(`[${INVISIBLE}]`, 'gu');
   const unsafe = new RegExp(`[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f${BIDI}]`, 'g');
-  const out = text.replace(hidden, '');
+  const out = text.replace(hidden, (c) => (IS_BIDI.test(c) || KEPT_IN_BODIES.test(c) ? c : ''));
   if (!color) return out.replace(unsafe, ' ');
   return out.replace(unsafe, (c, offset: number) => (c === '\x1b' && /^\x1b\[(?:1|2|22)m/.test(out.slice(offset, offset + 5)) ? c : ' '));
 }
 
+const escapeUnsafe = (c: string) => [...Array(c.length).keys()].map((i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, '0')}`).join('');
+
 /** JSON, two-space indented, with C1, line separators, bidi and invisible characters escaped as \uXXXX too. */
 export function jsonText(value: unknown): string {
   const text = JSON.stringify(value, null, 2) ?? 'null';
-  const escape = (c: string) => [...Array(c.length).keys()].map((i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, '0')}`).join('');
-  return `${text.replace(JSON_UNSAFE, escape)}\n`;
+  return `${text.replace(JSON_UNSAFE, escapeUnsafe)}\n`;
+}
+
+/** Longest literal value shown, in characters, before it is cut. */
+export const MAX_LITERAL = 100;
+
+/**
+ * A value that is not a shell word, shown as a JSON string, so where it ends is never in doubt:
+ * quotes and backslashes escaped, control and invisible characters as \uXXXX, runs of white space
+ * as one space (said so) and at most MAX_LITERAL characters (said so).
+ */
+export function literal(value: string): string {
+  const collapsed = value.replace(/\s{2,}/gu, ' ');
+  const chars = [...collapsed];
+  const cut = chars.length > MAX_LITERAL;
+  const text = JSON.stringify(cut ? chars.slice(0, MAX_LITERAL).join('') : collapsed).replace(JSON_UNSAFE, escapeUnsafe);
+  const notes = [collapsed !== value ? 'runs of spaces shown as one' : '', cut ? `first ${MAX_LITERAL} of ${chars.length} characters` : ''].filter(Boolean);
+  return notes.length ? `${text} (${notes.join(', ')})` : text;
 }
 
 /** Characters left as a bare word: literal, unexpanded and one word in sh, bash, zsh, fish and PowerShell. */
@@ -75,11 +100,14 @@ const BARE = /^[A-Za-z0-9._/:+][A-Za-z0-9._/:=+-]*$/;
 
 /**
  * Characters that are not literal inside single quotes in every one of those shells: the quote
- * itself (and PowerShell's typographic single quotes U+2018 to U+201B), and the backslash, which
- * escapes a quote or a backslash inside fish's single quotes. Everything else is literal there:
- * `$`, backticks, `"`, `;`, globs, `{}`, `~`, `!`, `#`, `%`, `@`, `,`, spaces.
+ * itself (and PowerShell's typographic single quotes U+2018 to U+201B); the backslash, which
+ * escapes a quote or a backslash inside fish's single quotes; and the double quote, which
+ * PowerShell before 7.3 passes to native programs without escaping it. Also refused, though
+ * literal: control and invisible characters, which a reader could not see in the command.
+ * Everything else is literal there: `$`, backticks, `;`, globs, `{}`, `~`, `!`, `#`, `%`, `@`,
+ * `,`, spaces.
  */
-const NOT_QUOTABLE = /['\\\u2018-\u201b]|[\u0000-\u001f\u007f-\u009f]/;
+const NOT_QUOTABLE = new RegExp(`['"\\\\\\u2018-\\u201b]|[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029${INVISIBLE}]`, 'u');
 
 /**
  * A word that every one of sh, bash, zsh, fish and PowerShell reads back as exactly `word`: bare
@@ -96,5 +124,5 @@ export function shellWord(word: string): string | null {
 
 /** A value in a listing: as shellWord prints it, else labelled as literal text that is not a shell word. */
 export function shown(word: string): string {
-  return shellWord(word) ?? `[literally: ${word}]`;
+  return shellWord(word) ?? `[literally: ${literal(word)}]`;
 }

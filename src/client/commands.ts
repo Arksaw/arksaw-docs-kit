@@ -11,7 +11,7 @@
 
 import { commandHelp, parseArgs, UsageError, type CommandSpec, type OptionSpec, type Parsed } from './args';
 import { ApiError, createClient, InvalidRequestError, normaliseSite, type Client } from './client';
-import { cleanBody, cleanLine, cleanOutput, deepClean, jsonText, shellWord, shown } from './safe';
+import { cleanBody, cleanLine, cleanOutput, deepClean, jsonText, literal, shellWord, shown } from './safe';
 import type { MediaItemDetail, MediaItemSummary, MediaKind, MediaUsage, NavSection, ProjectSummary } from './types';
 
 export type { ArgumentSpec, CommandSpec, OptionSpec } from './args';
@@ -500,7 +500,7 @@ export async function runReadCommand(argv: string[], io: CommandIo): Promise<num
       const word = (value: string, placeholder: string) => {
         const w = shellWord(value);
         if (w !== null) return w;
-        apart.push(`${placeholder} is, literally: ${value}`);
+        apart.push(`${placeholder} is, literally, the JSON string ${literal(value)}`);
         return placeholder;
       };
       const pos = positionals.filter((w): w is string | Placeholder => w !== undefined && w !== '');

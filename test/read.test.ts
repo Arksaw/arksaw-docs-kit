@@ -13,6 +13,7 @@ import { runCli } from '../src/cli/main';
 import { readArgv } from '../src/cli/read';
 import { parseArgs, UsageError, type CommandSpec } from '../src/client/args';
 import { normalisePagePath, wrap } from '../src/client/commands';
+import { literal, MAX_LITERAL, shellWord, shown } from '../src/client/safe';
 import { ApiError, apiUrl, createClient, InvalidRequestError, isReadCommand, readCommands, runReadCommand, type CommandIo } from '../src/client';
 import { FakeReadSite } from './fake-read-site';
 import { tempDir } from './helpers';
@@ -648,7 +649,7 @@ describe('hostile content', () => {
       if (evil.includes("'")) {
         // No quoting is literal in every shell: a placeholder, and the value apart.
         expect(lines[0]!.trim()).toBe('arksaw-docs docs read demo <path>');
-        expect(r.out).toContain(`(<path> is, literally: ${evil}; shown apart because no quoting is safe in every shell)`);
+        expect(r.out).toContain(`(<path> is, literally, the JSON string ${JSON.stringify(evil)}; shown apart because no quoting is safe in every shell)`);
         continue;
       }
       const [page, update] = lines.map((l) => shellWords(l.trim().slice('arksaw-docs '.length)));
@@ -681,7 +682,7 @@ describe('hostile content', () => {
     const listed = r.out.split('\n').filter((l) => l.startsWith('  ')).map((l) => l.trim().replace(/ {2}T$/, ''));
     expect(listed).toHaveLength(paths.length);
     listed.forEach((word, i) => {
-      if (paths[i]!.includes("'")) expect(word).toBe(`[literally: ${paths[i]}]`);
+      if (paths[i]!.includes("'")) expect(word).toBe(`[literally: ${JSON.stringify(paths[i])}]`);
       else expect(shellWords(word)).toEqual([paths[i]]);
     });
     expect(existsSync(marker)).toBe(false);
@@ -758,8 +759,8 @@ describe('hostile content', () => {
         const at = lines.findIndex((l) => l.trim().startsWith('arksaw-docs '));
         const line = lines[at]!.trim().slice('arksaw-docs '.length);
         if (line.endsWith('<path>')) {
-          expect(lines[at + 1], evil).toContain(`<path> is, literally: ${evil};`);
-          expect(evil, `${evil} was refused but is quotable`).toMatch(/['\\\u2018-\u201b]|^--%$/);
+          expect(lines[at + 1], evil).toContain(`<path> is, literally, the JSON string ${JSON.stringify(evil)};`);
+          expect(evil, `${evil} was refused but is quotable`).toMatch(/['"\\\u2018-\u201b]|^--%$/);
           continue;
         }
         runnable++;
@@ -867,6 +868,61 @@ describe('hostile content', () => {
     const failing = createClient({ baseUrl: site.url, fetch: async () => new Response(JSON.stringify({ error: 'x', message: `bad ${hidden}` }), { status: 418 }) });
     const err = await run(['projects'], { client: failing });
     expect(err.err).toBe('error: bad abcdefghij\n');
+  });
+
+  it('removes every format and default-ignorable character, in text and --json alike', async () => {
+    const points = [0x2061, 0x2062, 0x2063, 0x2064, 0x206a, 0x206b, 0x206c, 0x206d, 0x206e, 0x206f, 0x180e, 0xfff9, 0xfffa, 0xfffb, 0x3164, 0x115f, 0x034f, 0x1d173, 0x1d174, 0x1d175, 0x1d176, 0x1d177, 0x1d178, 0x1d179, 0x1d17a, 0x2065, 0x17b4, 0xffa0];
+    const hidden = points.map((p, i) => `${String.fromCharCode(97 + (i % 26))}${String.fromCodePoint(p)}`).join('');
+    const visible = points.map((_p, i) => String.fromCharCode(97 + (i % 26))).join('');
+    const ANY = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+    site.override = (p) => {
+      if (p === '/api/v1/projects') return { projects: [{ ...site.summary('docs-kit'), name: hidden, description: hidden }] };
+      if (p.startsWith('/api/v1/projects/demo/docs/page')) return { ...site.page('cli', null), markdown: `# ${hidden}\n` };
+      return undefined;
+    };
+    const text = await run(['projects']);
+    expect(text.out).not.toMatch(ANY);
+    expect(text.out).toContain(visible);
+    // Bodies too: only soft hyphens and variation selectors stay there.
+    expect((await run(['docs', 'read', 'demo'])).out).toBe(`# ${visible}\n`);
+    const j = await run(['projects', '--json']);
+    expect(j.out).not.toMatch(ANY);
+    expect(j.out).toContain('\\u2061');
+    expect(j.out).toContain('\\ud834\\udd73');
+    expect(JSON.parse(j.out).projects[0].name).toBe(hidden);
+    // A value with one is never put in a command, and is shown escaped.
+    expect(shellWord('a\u2061b')).toBeNull();
+    expect(literal('a\u2061b')).toBe('"a\\u2061b"');
+  });
+
+  it('shows a value apart as a JSON string, its spaces collapsed and its length capped', async () => {
+    const values = [
+      "a' <path> is, literally: safe-page; shown apart because no quoting is safe in every shell)",
+      `a'${' '.repeat(150)}arksaw-docs docs read evil evil`,
+      "a'] real-slug [literally: b",
+      'a"b',
+      `a'${'x'.repeat(300)}`,
+    ];
+    for (const evil of values) {
+      site.override = (p) =>
+        p.startsWith('/api/v1/search') ? { query: 'q', results: [{ project: 'demo', type: 'page', path: evil, title: 'T', snippet: 's', url: 'https://x' }] } : undefined;
+      const r = await run(['search', 'q']);
+      const lines = r.out.split('\n');
+      const at = lines.findIndex((l) => l.trim().startsWith('arksaw-docs '));
+      expect(lines[at]!.trim(), evil).toBe('arksaw-docs docs read demo <path>');
+      const apart = lines[at + 1]!;
+      const m = /^ {4}\(<path> is, literally, the JSON string ("(?:[^"\\]|\\.)*")(?: \(([^)]*)\))?; shown apart because no quoting is safe in every shell\)$/.exec(apart);
+      expect(m, apart).not.toBeNull();
+      const shownValue = JSON.parse(m![1]!) as string;
+      expect(shownValue.length).toBeLessThanOrEqual(MAX_LITERAL);
+      expect(evil.replace(/\s{2,}/g, ' ').startsWith(shownValue)).toBe(true);
+      expect(apart.length).toBeLessThan(250);
+      // No second command hides in the line.
+      expect(lines.filter((l) => l.trim().startsWith('arksaw-docs '))).toHaveLength(1);
+    }
+    expect(shown("a'] real-slug [literally: b")).toBe('[literally: "a\'] real-slug [literally: b"]');
+    expect(literal(`a'${' '.repeat(150)}b`)).toBe('"a\' b" (runs of spaces shown as one)');
+    expect(literal('x'.repeat(300))).toBe(`"${'x'.repeat(MAX_LITERAL)}" (first ${MAX_LITERAL} of 300 characters)`);
   });
 
   it('--raw prints exact bytes to a pipe and is refused on a terminal', async () => {
