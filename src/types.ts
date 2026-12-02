@@ -96,6 +96,24 @@ export interface AssetRef {
   inBundle: boolean;
   /** Set when inBundle is false (from the .ref file). */
   assetId?: string;
+  /** Every place the asset is shown, in build order. */
+  usages: AssetUsage[];
+}
+
+/**
+ * One appearance of an asset in a page or an update. The same asset used twice (on two pages, or
+ * twice on one) has two usages, each with its own text.
+ */
+export interface AssetUsage {
+  in: 'page' | 'update';
+  /** DocPage.path when `in` is "page", Update.slug when "update". */
+  path: string;
+  /** Plain text, "" when the source gives none. */
+  alt: string;
+  /** Plain text, "" when the source gives none. */
+  caption: string;
+  /** 0-based position among the media in that page or update. */
+  index: number;
 }
 
 export interface Diagnostic {

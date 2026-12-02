@@ -145,6 +145,17 @@ export interface AssetRef {
   sourcePath: string;                     // path a page would reference, relative to project root
   inBundle: boolean;                      // true: the file is at sourcePath. false: pointer only
   assetId?: string;                       // set when inBundle is false (from the .ref file)
+  usages: AssetUsage[];                   // every place the asset is shown, in build order
+}
+
+// One appearance of an asset in a page or an update. The same asset used twice
+// (on two pages, or twice on one) has two usages, each with its own text.
+export interface AssetUsage {
+  in: 'page' | 'update';
+  path: string;                           // DocPage.path when in is "page", Update.slug when "update"
+  alt: string;                            // plain text, "" when the source gives none
+  caption: string;                        // plain text, "" when the source gives none
+  index: number;                          // 0-based position among the media in that page or update
 }
 
 export interface Diagnostic {

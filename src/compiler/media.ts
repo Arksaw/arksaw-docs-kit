@@ -3,6 +3,9 @@ import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { AssetRef } from '../types';
+
+/** An asset as the resolver finds it; the compiler adds its usages. */
+export type ResolvedAsset = Omit<AssetRef, 'usages'>;
 import { parseYaml } from './yaml';
 
 export const MAX_BUNDLE_FILE_BYTES = 25 * 1024 * 1024;
@@ -102,7 +105,7 @@ export async function isDirectory(p: string): Promise<boolean> {
 }
 
 export type MediaLookup =
-  | { ok: true; asset: AssetRef }
+  | { ok: true; asset: ResolvedAsset }
   | { ok: false; code: string; message: string; file?: string; line?: number };
 
 /**

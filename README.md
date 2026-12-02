@@ -35,7 +35,7 @@ with `npx arksaw-docs serve` in this repo.
 ## Using it in a project
 
 ```sh
-npm i -D github:Arksaw/arksaw-docs-kit#v0.1.0   # the prepare script builds it on install
+npm i -D github:Arksaw/arksaw-docs-kit#v0.2.0   # the prepare script builds it on install
 npx arksaw-docs check                            # file:line: severity code message
 npx arksaw-docs serve                            # live preview
 npx arksaw-docs new research "Battery sag under load"
