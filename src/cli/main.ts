@@ -1,6 +1,8 @@
 import { Command, CommanderError, InvalidArgumentError, Option } from 'commander';
 import { loginCommand, logoutCommand } from './auth';
 import { checkCommand } from './check';
+import { initCommand } from './init';
+import { skillsInstallCommand, skillsListCommand, skillsRemoveCommand } from './skills';
 import { CliError, defaultContext, projectRoot, siteUrl, type Context } from './context';
 import { mediaPushCommand } from './media';
 import { migrateCommand } from './migrate';
@@ -110,6 +112,41 @@ export async function runCli(argv: string[], ctx: Context = defaultContext()): P
     .option('--token <token>', 'CLI token (default: $ARKSAW_TOKEN, else the stored login)')
     .action(async (file: string, o: { token?: string }) => {
       code = await mediaPushCommand(ctx, root(), site(), file, o);
+    });
+
+  program
+    .command('init')
+    .description('start docs in a project that has none: arksaw.yaml, docs/, updates/, the workflow')
+    .option('--slug <slug>', 'project slug (default: from the folder name)')
+    .option('--name <name>', 'project name (default: from the folder name)')
+    .option('--description <text>', 'one line about the project')
+    .option('--started <date>', 'ISO start date (default: today)')
+    .option('--section <folder>', 'the starter section folder', 'guides')
+    .option('--branch <branch>', 'the branch that publishes (default: the remote default branch, else main)')
+    .action(async (o: { slug?: string; name?: string; description?: string; started?: string; section?: string; branch?: string }) => {
+      code = await initCommand(ctx, root(), o);
+    });
+
+  const skills = program.command('skills').description('Claude Code skills for working on these docs');
+  skills
+    .command('install')
+    .description('install or update the kit skills in .claude/skills/')
+    .option('--force', 'replace skills that were edited by hand')
+    .action(async (o: { force?: boolean }) => {
+      code = await skillsInstallCommand(ctx, root(), o);
+    });
+  skills
+    .command('list')
+    .description('list the kit skills and their state in this project')
+    .action(async () => {
+      code = await skillsListCommand(ctx, root());
+    });
+  skills
+    .command('remove')
+    .description('remove the kit skills (never skills the kit did not install)')
+    .option('--force', 'also remove skills that were edited by hand')
+    .action(async (o: { force?: boolean }) => {
+      code = await skillsRemoveCommand(ctx, root(), o);
     });
 
   try {

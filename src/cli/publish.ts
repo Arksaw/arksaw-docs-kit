@@ -72,7 +72,11 @@ export async function publishCommand(ctx: Context, root: string, site: string, o
           ? ' (the site has no registration for this repository)'
           : e.error === 'wrong_branch'
             ? ' (publish from the registered branch)'
-            : '';
+            : e.error === 'untrusted_event'
+              ? ' (publish only from push or workflow_dispatch runs, never pull_request_target, issue_comment or workflow_run)'
+              : e.error === 'busy'
+                ? ' (another publish for this project is running; run again when it has finished)'
+                : '';
     throw new CliError(`publish rejected: ${describeError(e)}${hint}`);
   }
   const accepted = (await res.json().catch(() => null)) as { buildId?: unknown; statusUrl?: unknown } | null;
