@@ -1,0 +1,58 @@
+// Smoke tests against the built package in dist/, the way consumers load it.
+
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { makeProject, MANIFEST } from './helpers';
+
+const repo = path.resolve(__dirname, '..');
+const node = (args: string[], cwd = repo) => execFileSync(process.execPath, args, { cwd, encoding: 'utf8' });
+
+beforeAll(() => {
+  execFileSync('npx', ['tsup', '--silent'], { cwd: repo, stdio: 'pipe' });
+}, 120_000);
+
+describe('built package', () => {
+  it('loads with require() and no ESM anywhere in its dependency graph', () => {
+    // --no-experimental-require-module makes require() of an ES module fail, as it does under
+    // jest/ts-jest in a CommonJS NestJS app; the package and every dependency it loads must be CJS.
+    const out = node([
+      '--no-experimental-require-module',
+      '-e',
+      `const kit = require('@arksaw/docs-kit');
+       const keys = Object.keys(kit).sort().join(',');
+       if (typeof kit.compileProject !== 'function' || typeof kit.renderHtml !== 'function') throw new Error('missing exports');
+       if (!kit.contentCss.includes('.ak-content') || kit.FORMAT_VERSION !== 1) throw new Error('bad constants');
+       console.log(keys);`,
+    ]);
+    expect(out.trim()).toBe('FORMAT_VERSION,compileProject,contentCss,renderHtml');
+  });
+
+  it('compiles a project through require()', async () => {
+    const root = await makeProject({ 'arksaw.yaml': MANIFEST, 'docs/index.md': '# Home\n\nHello.\n' });
+    const out = node([
+      '--no-experimental-require-module',
+      '-e',
+      `require('@arksaw/docs-kit').compileProject(${JSON.stringify(root)}).then((b) => console.log(JSON.stringify([b.ok, b.order, b.pages[0].html])));`,
+    ]);
+    expect(JSON.parse(out)).toEqual([true, [''], '<h1>Home</h1>\n<p>Hello.</p>\n']);
+  });
+
+  it('loads with import', () => {
+    const out = node(['--input-type=module', '-e', `import { compileProject, FORMAT_VERSION } from '@arksaw/docs-kit'; console.log(typeof compileProject, FORMAT_VERSION);`]);
+    expect(out.trim()).toBe('function 1');
+  });
+
+  it('ships type declarations for both formats', () => {
+    for (const f of ['dist/index.d.ts', 'dist/index.d.mts', 'dist/index.cjs', 'dist/index.mjs', 'dist/cli.cjs']) {
+      expect(existsSync(path.join(repo, f))).toBe(true);
+    }
+  });
+
+  it('runs the bin', async () => {
+    const root = await makeProject({ 'arksaw.yaml': MANIFEST, 'docs/index.md': '# Home\n' });
+    expect(node([path.join(repo, 'dist/cli.cjs'), '--version']).trim()).toMatch(/^\d+\.\d+\.\d+/);
+    expect(() => node([path.join(repo, 'dist/cli.cjs'), 'check'], root)).not.toThrow();
+  });
+});

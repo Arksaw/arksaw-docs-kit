@@ -1,0 +1,116 @@
+import { parseDocument } from 'htmlparser2';
+import type { ChildNode, Element } from 'domhandler';
+import { describe, expect, it } from 'vitest';
+import { inlineSvg } from '../src/compiler/svg';
+
+/** Everything a browser could execute or fetch, checked on the output parsed as HTML. */
+function assertSafe(html: string): void {
+  expect(html).not.toMatch(/<\s*(script|foreignObject|iframe|img|image|object|embed|animate|set|handler|feImage|link|meta|base)\b/i);
+  expect(html).not.toMatch(/\son[a-z]+\s*=\s*["']/i);
+  expect(html).not.toMatch(/javascript:|vbscript:|data:/i);
+  expect(html).not.toMatch(/@import/i);
+  expect(html).not.toMatch(/url\(\s*['"]?(?!#)/i);
+  expect(html).not.toMatch(/\bhref="(?!#)/i);
+  const doc = parseDocument(html, { xmlMode: false });
+  const walk = (nodes: ChildNode[]): void => {
+    for (const n of nodes) {
+      if (n.type === 'tag' || n.type === 'script' || n.type === 'style') {
+        const el = n as Element;
+        expect(['script', 'iframe', 'img', 'foreignobject', 'object', 'embed']).not.toContain(el.name.toLowerCase());
+        for (const [k, v] of Object.entries(el.attribs)) {
+          expect(k.toLowerCase().startsWith('on')).toBe(false);
+          if (k.endsWith('href')) expect(v.startsWith('#')).toBe(true);
+        }
+        if (el.name === 'style') {
+          const text = el.children.map((c) => (c.type === 'text' ? c.data : '')).join('');
+          expect(text).not.toContain('<');
+          // every rule is scoped to the diagram
+          for (const rule of text.replace(/@media[^{]*\{/g, '').split('}')) {
+            const selector = rule.split('{')[0]!.trim();
+            if (!selector) continue;
+            for (const s of selector.split(',')) expect(s).toMatch(/:where\(\.ak-svg-[0-9a-f]{10}\)/);
+          }
+        }
+        walk(el.children);
+      }
+    }
+  };
+  walk(doc.children);
+}
+
+const wrap = (inner: string, attrs = '') => `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10"${attrs}>${inner}</svg>`;
+
+const HOSTILE: Record<string, string> = {
+  script: wrap('<script>alert(1)</script><script xlink:href="https://evil.example/x.js"/>'),
+  'uppercase and namespaced script': wrap('<SCRIPT>alert(1)</SCRIPT><svg:script>alert(1)</svg:script><html:script xmlns:html="http://www.w3.org/1999/xhtml">alert(1)</html:script>'),
+  'event handlers': wrap('<rect onclick="alert(1)" ONLOAD="alert(1)" onmouseover="x" width="5" height="5"/>', ' onload="alert(1)"'),
+  foreignObject: wrap('<g><foreignObject width="10" height="10"><body xmlns="http://www.w3.org/1999/xhtml"><iframe src="javascript:alert(1)"/><img src="x" onerror="alert(1)"/></body></foreignObject></g>'),
+  'javascript links': wrap('<a href="javascript:alert(1)"><text>click</text></a><a xlink:href="javascript:alert(1)"><rect/></a>'),
+  'external use and image': wrap('<use href="https://evil.example/s.svg#a"/><use xlink:href="data:image/svg+xml,&lt;svg onload=alert(1)&gt;"/><image href="https://evil.example/x.png"/><feImage href="https://evil.example/x"/>'),
+  animation: wrap('<a><animate attributeName="href" to="javascript:alert(1)"/><set attributeName="onmouseover" to="alert(1)"/><animateTransform/><text>x</text></a>'),
+  'css imports and urls': wrap('<style>@import url(https://evil.example/x.css); @font-face { src: url(https://evil.example/f.woff) } .a { background: url(https://evil.example/t.png); fill: red } .b { background-image: url("javascript:alert(1)") } .c { behavior: url(x.htc); -moz-binding: url(x.xml#a) }</style>'),
+  'css escapes': wrap('<style>.a { background: u\\72l(https://evil.example/x) } .b\\:hover { fill: red }</style>'),
+  'css breaking out of style': wrap('<style>.a { fill: red } &lt;/style&gt;&lt;img src=x onerror=alert(1)&gt;</style>'),
+  'css in cdata': wrap('<style><![CDATA[ .a { fill: red } </style><script>alert(1)</script> ]]></style>'),
+  'global css': wrap('<style>body { display: none } :root { --ak-fg: red } * { position: fixed; z-index: 9999; top: 0 } html, .x { color: red !important }</style>'),
+  'style attribute': wrap('<rect style="background:url(javascript:alert(1)); fill: red; position: fixed; behavior: url(x)"/>'),
+  'presentation urls': wrap('<rect fill="url(https://evil.example/#a)" filter="url(data:x)" mask="url( javascript:alert(1) )"/>'),
+  'attribute quoting': wrap(`<rect class='a" onclick="alert(1)' width="1"/><text>&lt;script&gt;alert(1)&lt;/script&gt;</text>`),
+  'cdata text': wrap('<text><![CDATA[<script>alert(1)</script>]]></text>'),
+  'processing instructions and entities': `<?xml-stylesheet href="https://evil.example/x.css"?><!DOCTYPE svg [<!ENTITY x "<script>alert(1)</script>">]>${wrap('<text>&x;</text>')}`,
+  'xml:base and unknown attributes': wrap('<g xml:base="https://evil.example/" formaction="javascript:alert(1)" src="x"><rect/></g>'),
+};
+
+describe('inlineSvg sanitiser', () => {
+  for (const [name, svg] of Object.entries(HOSTILE)) {
+    it(`neutralises ${name}`, () => {
+      const result = inlineSvg(svg, 'diagram');
+      expect(result.error).toBeUndefined();
+      assertSafe(result.html);
+    });
+  }
+
+  it('reports what it removed', () => {
+    const result = inlineSvg(HOSTILE.script!, 'x');
+    expect(result.removed).toContain('<script>');
+    expect(inlineSvg(HOSTILE['event handlers']!, 'x').removed).toContain('event handler onclick');
+  });
+
+  it('keeps text safe without losing it', () => {
+    const result = inlineSvg(HOSTILE['attribute quoting']!, 'x');
+    expect(result.html).toContain('class="a&quot; onclick=&quot;alert(1)"');
+    expect(result.html).toContain('<text>&lt;script&gt;alert(1)&lt;/script&gt;</text>');
+  });
+
+  it('prefixes ids and rewrites references', () => {
+    const result = inlineSvg(
+      wrap('<style>#m { fill: red } .w { marker-end: url(#m) }</style><defs><marker id="m"/><linearGradient id="g"/></defs><g id="csrf-token" aria-labelledby="t"><title id="t">T</title><use href="#m"/><rect fill="url(\'#g\')"/></g>'),
+      'x',
+    );
+    const scope = /class="(ak-svg-[0-9a-f]{10})"/.exec(result.html)![1];
+    expect(result.html).toContain(`id="${scope}-csrf-token"`);
+    expect(result.html).toContain(`href="#${scope}-m"`);
+    expect(result.html).toContain(`fill="url(#${scope}-g)"`);
+    expect(result.html).toContain(`marker-end: url(#${scope}-m)`);
+    expect(result.html).toContain(`#${scope}-m`);
+    expect(result.html).toContain(`aria-labelledby="${scope}-t"`);
+    expect(result.html).not.toMatch(/id="(m|g|t|csrf-token)"/);
+  });
+
+  it('makes dark-mode rules follow the page toggle (theme_svg_css)', () => {
+    const result = inlineSvg(wrap('<style>.r { --c: #000 } @media (prefers-color-scheme: dark) { .r { --c: #fff } .s, .t { fill: var(--c) } }</style>', ' class="r"'), 'x');
+    expect(result.html).toContain(':root:not([data-theme="light"]) :where(.ak-svg-');
+    expect(result.html).toMatch(/:root\[data-theme="dark"\] :where\(\.ak-svg-[0-9a-f]+\) \.r, :root\[data-theme="dark"\] \.r:where\(\.ak-svg-[0-9a-f]+\) \{ --c: #fff \}/);
+    expect(result.html).toMatch(/:root\[data-theme="dark"\] :where\(\.ak-svg-[0-9a-f]+\) \.s/);
+  });
+
+  it('drops fixed size and adds the accessible name', () => {
+    const result = inlineSvg('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 1200 600" role="presentation"/>', 'A "quoted" name');
+    expect(result.html).toMatch(/^<svg viewBox="0 0 1200 600" class="ak-svg-[0-9a-f]{10}" role="img" aria-label="A &quot;quoted&quot; name"><\/svg>$/);
+  });
+
+  it('rejects documents that are not SVG', () => {
+    expect(inlineSvg('<html><body/></html>', 'x').error).toMatch(/not an SVG/);
+    expect(inlineSvg('x'.repeat(1_100_000), 'x').error).toMatch(/larger/);
+  });
+});

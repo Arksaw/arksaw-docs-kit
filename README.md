@@ -1,27 +1,77 @@
 # docs-kit
 
-The shared documentation toolkit for Arksaw projects. One compiler, used two ways:
+The shared documentation toolkit for Arksaw projects. One compiler, used three ways:
 
-- **As a library** by [arksaw-site](https://github.com/Arksaw/arksaw-site), which pulls each
-  project's `arksaw.yaml`, `docs/` and `updates/` and compiles them into arksaw.com.
-- **As a CLI** (`arksaw-docs`) in each project repo, for checking, previewing and scaffolding
-  pages with the same code the site runs.
+- **As a CLI** (`arksaw-docs`) in each project repo: check, preview, scaffold, migrate and publish
+  docs, and upload large media.
+- **As a shared GitHub action** (`action.yml`) that checks docs on every push and pull request and
+  publishes them from the default branch with the job's GitHub OIDC token.
+- **As a library** (`@arksaw/docs-kit`) that [arksaw-site](https://github.com/Arksaw/arksaw-site)
+  uses to compile each published bundle. It loads from CommonJS and ESM, with type declarations.
+
+`CONTRACT.md` is the interface between this kit and the site: source layout, manifest, pointer
+files, library API, placeholder HTML, bundle format and HTTP API.
 
 ## What a project publishes
 
 ```
-arksaw.yaml     format version, project slug, name, description, tags
+arksaw.yaml     format version, project slug, name, description, start date, tags
 docs/           project docs; folders are sections, configured by _section.yaml
-updates/        dated posts, one file each
+updates/        dated posts, YYYY-MM-DD-<slug>.md
 ```
 
-Pages are CommonMark with YAML front matter and a fixed set of directives. Raw HTML is off.
-A folder's `_section.yaml` can enforce a page template: filename pattern, front matter fields
-and required headings.
+Pages are CommonMark with YAML front matter and three directives (`::toc`, `::video{...}`,
+`:::gallery`). Raw HTML is off. Images use image syntax with the title as caption; SVG diagrams
+are sanitised and inlined so they follow the theme. A folder's `_section.yaml` can enforce a page
+template (file name pattern, front matter fields, required headings), alone or from a shared
+preset such as `arksaw/research-note` or `arksaw/flight-test`.
 
-Large media is not committed. `arksaw-docs media push <file>` uploads it to arksaw.com and
-writes a small `<file>.ref` pointer beside it; pages reference the plain path.
+Large media is not committed. `arksaw-docs media push <file>` uploads it to the site and writes a
+small `<file>.ref` pointer beside it; pages reference the plain path.
 
-## Status
+The full reference is in [`docs/`](docs/index.md), written in the kit's own format; preview it
+with `npx arksaw-docs serve` in this repo.
 
-Not built yet. Planned commands: `check`, `serve`, `new`, `media push`.
+## Using it in a project
+
+```sh
+npm i -D github:Arksaw/arksaw-docs-kit#v0.1.0   # the prepare script builds it on install
+npx arksaw-docs check                            # file:line: severity code message
+npx arksaw-docs serve                            # live preview
+npx arksaw-docs new research "Battery sag under load"
+npx arksaw-docs migrate                          # once, for docs written for the old Python builder
+npx arksaw-docs login && npx arksaw-docs publish # from a laptop; CI uses the action instead
+```
+
+GitHub Actions setup, including the permissions the calling job needs and the repository setting
+that lets other Arksaw repositories use this private action, is in
+[`docs/github-action.md`](docs/github-action.md).
+
+## Developing
+
+Node 24 (`.nvmrc`).
+
+```sh
+npm ci              # installs and builds dist/ (prepare)
+npm run lint
+npm run typecheck
+npm test            # vitest: compiler, sanitiser, CLI against a fake site, built-package smoke tests
+node dist/cli.cjs check   # this repo's own docs must pass with no diagnostics
+```
+
+`test/marionette.test.ts` is an optional acceptance run: when `../marionette_fpv` exists, it
+copies Marionette's docs to a temporary folder, migrates, checks and builds them, and (when
+`markdown-it-py` is installed) compares page order, titles, summaries and heading ids with
+Marionette's Python builder. It skips otherwise.
+
+Layout:
+
+```
+src/index.ts          library entry: compileProject, renderHtml, contentCss, FORMAT_VERSION
+src/compiler/         manifest, front matter, Markdown and directives, media, SVG sanitiser
+src/schema/           _section.yaml schemas and the shared presets
+src/site/             the static preview site used by serve and build
+src/cli/              the arksaw-docs commands
+test/                 tests, a fake site server, small synthetic fixtures
+action.yml            the shared composite action
+```
