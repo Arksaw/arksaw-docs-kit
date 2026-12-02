@@ -134,6 +134,8 @@ let skip = '';
 const hits: string[] = [];
 /** Pages under /open/ are served with no content security policy at all. */
 const OPEN = 'open/';
+/** Sec-Fetch-Site of each request for the Mermaid script. */
+const scriptFetches: string[] = [];
 /** While false, scripts under /corp/ are sent with Cross-Origin-Resource-Policy: same-origin. */
 let corpFixed = false;
 /**
@@ -170,6 +172,12 @@ beforeAll(async () => {
       if (corp) p = p.slice('corp/'.length);
       const hang = p.startsWith('hang/');
       if (hang) p = p.slice('hang/'.length);
+      // Pages under /fm/: a Fetch-Metadata policy that refuses cross-site requests.
+      const fm = p.startsWith('fm/');
+      if (fm) p = p.slice('fm/'.length);
+      const fetchSite = String(req.headers['sec-fetch-site'] ?? '');
+      if (p.endsWith('mermaid.js')) scriptFetches.push(fetchSite);
+      if (fm && fetchSite === 'cross-site') return res.writeHead(403).end();
       if (p === '') p = 'index.html';
       const entry = site.files.get(p);
       if (!entry) return res.writeHead(404).end();
@@ -575,7 +583,7 @@ describe('the Mermaid script', () => {
     await page.waitForFunction(() => [...document.querySelectorAll('figure.ak-mermaid')].every((f) => f.getAttribute('data-ak-mermaid') === 'failed'), null, { timeout: 30_000 });
     const errors = await page.evaluate(() => [...document.querySelectorAll('.ak-mermaid-error')].map((e) => e.textContent));
     expect(errors.length).toBeGreaterThan(0);
-    for (const e of errors) expect(e).toMatch(/must be served without Cross-Origin-Resource-Policy/);
+    for (const e of errors) expect(e).toMatch(/serve it without Cross-Origin-Resource-Policy: same-origin or same-site/);
     expect(await page.evaluate(() => [...document.querySelectorAll('pre.ak-mermaid-source')].every((p) => !(p as HTMLElement).hidden))).toBe(true);
     // The failed renderer's frame is gone, and a later run() starts a new one.
     expect(await page.evaluate(() => document.querySelectorAll('iframe').length)).toBe(0);
@@ -588,6 +596,20 @@ describe('the Mermaid script', () => {
     } finally {
       corpFixed = false;
     }
+    await page.close();
+  });
+
+  it('is fetched again by the frame, cross-site, so a Fetch-Metadata policy breaks it visibly', async (ctx) => {
+    if (skip) return ctx.skip(skip);
+    scriptFetches.length = 0;
+    const drawn = await open('index.html');
+    await settled(drawn.page);
+    expect(scriptFetches).toEqual(['same-origin', 'cross-site']);
+    await drawn.page.close();
+    const { page } = await open('fm/index.html');
+    await page.waitForFunction(() => [...document.querySelectorAll('figure.ak-mermaid')].every((f) => f.getAttribute('data-ak-mermaid') === 'failed'), null, { timeout: 30_000 });
+    const errors = await page.evaluate(() => [...document.querySelectorAll('.ak-mermaid-error')].map((e) => e.textContent));
+    for (const e of errors) expect(e).toMatch(/exempt it from Fetch-Metadata checks/);
     await page.close();
   });
 

@@ -394,13 +394,18 @@ git graph, journey, timeline, architecture, block, quadrant, XY, Sankey, with Ka
   frame-ancestors 'none'`), and with `frame-src 'none'` or `child-src 'none'` (a `srcdoc` frame
   is not subject to them), with no policy violation. The sandboxed frame inherits the page's
   policy, so `script-src 'self'` still allows the script there.
-- **Response headers for the script.** The frame's origin is opaque, so it fetches the script as
-  a cross-site, no-cors request without cookies. No CORS headers are needed, but the script must
-  **not** be served with `Cross-Origin-Resource-Policy: same-origin` or `same-site` (Helmet's
-  default is `same-origin`): send none, or `cross-origin`, for this one file. A page with
-  `Cross-Origin-Embedder-Policy: require-corp` needs `cross-origin` on it. If the frame cannot
-  load the script, every Mermaid figure fails visibly after 15 seconds with a message naming
-  this header. It needs nothing in
+- **Response headers for the script.** The frame fetches the script a second time, after the
+  page has. The frame's origin is opaque, so that is a cross-site, no-cors request
+  (`Sec-Fetch-Site: cross-site`); the browser's usual cookie rules still apply,
+  so cookies marked `SameSite=None` are sent with it. No CORS headers are needed, but the script
+  must **not** be served with `Cross-Origin-Resource-Policy: same-origin` or `same-site`
+  (Helmet's default is `same-origin`): send none, or `cross-origin`, for this one file. A
+  Fetch-Metadata (resource isolation) policy that rejects cross-site requests breaks it the same
+  way, so exempt this one path from it. A page with `Cross-Origin-Embedder-Policy: require-corp`
+  needs `cross-origin` on it. If the frame cannot load the script, every Mermaid figure fails
+  visibly after 15 seconds with a message naming these headers; a drawing that takes longer than
+  30 seconds fails with its own message. Either way the frame is discarded and the next
+  `window.arksawMermaid.run()` (or the next figure added) starts a new one. It needs nothing in
   `style-src`, `style-src-elem`, `style-src-attr`, `img-src`, `font-src` or `connect-src`, and
   no `'unsafe-eval'` or `'unsafe-inline'`: Mermaid's CSS goes through CSSOM (constructed style
   sheets and `element.style`), which content security policies do not govern.

@@ -96,7 +96,7 @@ function startHost(scriptUrl: string): void {
         // The frame loads this script as a cross-origin, no-cors request (its origin is opaque).
         // If it never answers, say why instead of waiting forever.
         const timer = setTimeout(() => {
-          fail(`the renderer could not load ${url.pathname}; it must be served without Cross-Origin-Resource-Policy: same-origin or same-site, and without a Fetch-Metadata policy that refuses cross-site requests`);
+          fail(`the renderer could not load the script: serve it without Cross-Origin-Resource-Policy: same-origin or same-site, and exempt it from Fetch-Metadata checks (${url.pathname})`);
         }, 15_000);
         const pending = new Map<number, { resolve: (r: { svg: string; css: string }) => void; reject: (e: Error) => void }>();
         let next = 0;
