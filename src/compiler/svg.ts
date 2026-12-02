@@ -106,7 +106,8 @@ const ALLOWED_FUNCTIONS = new Set([
 /** Text that loads, runs or obfuscates something, whatever function holds it. */
 const BLOCKED_VALUE = /\\|javascript:|vbscript:|data:|@import|<|\/\*/i;
 
-const FUNCTION_CALL = /(-?[a-zA-Z_][\w-]*)?\s*\(/g;
+/** Longest attribute or CSS value kept; longer ones are removed. */
+const MAX_VALUE_LENGTH = 10_000;
 const LOCAL_URL = /\burl\(\s*(['"]?)#([A-Za-z_][\w.:-]*)\1\s*\)/gi;
 const LOCAL_HREF = /^#([A-Za-z_][\w.:-]*)$/;
 
@@ -245,8 +246,29 @@ function serializeNode(node: ChildNode, ctx: Context): string {
     return clean.trim() ? `<style>${escapeText(clean)}</style>` : '';
   }
   const attrs = serializeAttributes(el, ctx, false);
+  // In HTML, <title> and <desc> inside an SVG are integration points: an element in them would be
+  // parsed as HTML and could leave the rest of the host page inside the diagram. Text only.
+  if (TEXT_ONLY.has(el.name)) {
+    const text = textOf(el);
+    if (el.children.some((c) => c.type !== 'text' && c.type !== 'cdata' && c.type !== 'comment')) ctx.removed.add(`markup inside <${el.name}> (kept its text)`);
+    return `<${el.name}${attrs}>${escapeText(text)}</${el.name}>`;
+  }
   const children = serializeChildren(el, ctx);
   return children ? `<${el.name}${attrs}>${children}</${el.name}>` : `<${el.name}${attrs}/>`;
+}
+
+const TEXT_ONLY = new Set(['title', 'desc']);
+
+/** All text under a node, iteratively (no recursion on hostile depth). */
+function textOf(root: Element): string {
+  let out = '';
+  const stack: ChildNode[] = [...root.children].reverse();
+  while (stack.length) {
+    const n = stack.pop()!;
+    if (n.type === 'text') out += n.data;
+    else if (n.type === 'tag' || n.type === 'cdata' || n.type === 'script' || n.type === 'style') stack.push(...[...(n as Element).children].reverse());
+  }
+  return out;
 }
 
 function escapeText(text: string): string {
@@ -307,16 +329,34 @@ function serializeAttributes(el: Element, ctx: Context, isRoot: boolean): string
  * nothing that loads or obfuscates. Returns null to drop the value.
  */
 function cleanValue(value: string, ctx: Context): string | null {
-  if (BLOCKED_VALUE.test(value)) return null;
-  for (const m of value.matchAll(FUNCTION_CALL)) {
-    const name = (m[1] ?? '').toLowerCase();
-    if (!name) continue; // a bare parenthesis, as in calc((1 + 2) * 3)
+  if (value.length > MAX_VALUE_LENGTH || BLOCKED_VALUE.test(value)) return null;
+  for (const name of functionNames(value)) {
     if (!ALLOWED_FUNCTIONS.has(name)) return null;
   }
   const rewritten = value.replace(LOCAL_URL, (_, _q: string, id: string) => `url(#${ctx.ids.get(id) ?? `${ctx.scope}-${id}`})`);
   // Any url() left is not a plain local reference.
   if (/\burl\s*\(/i.test(rewritten.replace(/\burl\(#[\w.:-]+\)/g, ''))) return null;
   return rewritten;
+}
+
+/**
+ * Names of the functions called in a CSS value, lower-cased, in one linear pass: an identifier
+ * followed (after optional spaces) by "(". A bare parenthesis, as in calc((1 + 2) * 3), names none.
+ */
+function functionNames(value: string): string[] {
+  const names: string[] = [];
+  let i = 0;
+  while (i < value.length) {
+    const start = i;
+    while (i < value.length && /[\w-]/.test(value[i]!)) i++;
+    const ident = value.slice(start, i);
+    let j = i;
+    while (j < value.length && /\s/.test(value[j]!)) j++;
+    if (value[j] === '(' && /^-?[a-zA-Z_]/.test(ident)) names.push(ident.toLowerCase());
+    i = Math.max(j, i === start ? i + 1 : i);
+    if (value[i] === '(') i++;
+  }
+  return names;
 }
 
 function cleanDeclaration(decl: Declaration, ctx: Context): boolean {

@@ -1,4 +1,4 @@
-import { isMap, isPair, isScalar, LineCounter, parseDocument, type Document } from 'yaml';
+import { isMap, isPair, isScalar, isSeq, LineCounter, parseDocument, type Document } from 'yaml';
 
 export interface ParsedYaml {
   value: unknown;
@@ -16,17 +16,19 @@ export function parseYaml(text: string, firstLine = 1): ParsedYaml {
   const lineCounter = new LineCounter();
   let doc: Document.Parsed;
   try {
-    doc = parseDocument(text, { lineCounter, schema: 'core', prettyErrors: false, uniqueKeys: true });
+    // Duplicate keys are found below in one linear pass; the parser's own check is quadratic.
+    doc = parseDocument(text, { lineCounter, schema: 'core', prettyErrors: false, uniqueKeys: false });
   } catch (err) {
     return { value: undefined, errors: [{ message: String(err), line: firstLine }], lineOf: () => undefined };
   }
   const lineAt = (offset: number | undefined): number | undefined =>
     offset === undefined ? undefined : lineCounter.linePos(offset).line + firstLine - 1;
 
-  const errors = doc.errors.map((e) => ({
+  const errors: { message: string; line?: number }[] = doc.errors.map((e) => ({
     message: e.message.split('\n')[0] ?? e.message,
     line: lineAt(e.pos?.[0]),
   }));
+  if (!errors.length) errors.push(...duplicateKeys(doc, lineAt));
 
   return {
     value: errors.length ? undefined : doc.toJS({ maxAliasCount: 50 }),
@@ -65,4 +67,27 @@ export function splitFrontMatter(source: string): {
   const consumed = m[0] + yaml + end[0];
   const bodyOffset = consumed.split('\n').length - 1;
   return { yaml, yamlFirstLine: 2, body: text.slice(consumed.length), bodyOffset, unterminated: false };
+}
+
+/** Keys given twice in one mapping (at most 20 reported), in one pass over the document. */
+function duplicateKeys(doc: Document.Parsed, lineAt: (offset: number | undefined) => number | undefined): { message: string; line?: number }[] {
+  const found: { message: string; line?: number }[] = [];
+  const stack: unknown[] = [doc.contents];
+  while (stack.length && found.length < 20) {
+    const node = stack.pop();
+    if (isMap(node)) {
+      const seen = new Set<string>();
+      for (const pair of node.items) {
+        if (isScalar(pair.key)) {
+          const key = String(pair.key.value);
+          if (seen.has(key)) found.push({ message: `Map keys must be unique; "${key.slice(0, 80)}" is repeated`, line: lineAt(pair.key.range?.[0]) });
+          seen.add(key);
+        }
+        stack.push(pair.value);
+      }
+    } else if (isSeq(node)) {
+      for (const item of node.items) stack.push(item);
+    }
+  }
+  return found;
 }

@@ -30,8 +30,13 @@ describe('asset slugs', () => {
     expect(assetSlug('Payoff Chart.png')).toBe('payoff-chart');
     expect(assetSlug('docs/images/--Wing__v2.Final.JPG')).toBe('wing-v2-final');
     expect(assetSlug('flow.svg')).toBe('flow');
-    expect(assetSlug('Übersicht.png')).toBe('bersicht');
+    // Accents are removed; letters with no a-z form make the name unusable rather than vanish.
+    expect(assetSlug('Übersicht.png')).toBe('ubersicht');
+    expect(assetSlug('résumé.png')).toBe('resume');
+    expect(assetSlug('ﬁle №1.png')).toBe('file-no1');
     expect(assetSlug('日本.png')).toBe('');
+    expect(assetSlug('map-日本.png')).toBe('');
+    expect(assetSlug('straße.png')).toBe('');
     expect(assetSlug('___.png')).toBe('');
   });
 
@@ -235,6 +240,15 @@ describe('Mermaid', () => {
     expect(page(b).html).toContain('<pre><code class="ak-lang-mermaid">flowchart LR');
   });
 
+  it('reports a Mermaid source too long to draw, and a block whose attributes lack a space', async () => {
+    const b = await compile({
+      'docs/index.md': `# Home\n\n![big](big.mmd)\n\n\`\`\`mermaid{id="x"}\nflowchart LR\n\`\`\`\n`,
+      'docs/big.mmd': `flowchart LR\n${'  a --> b\n'.repeat(6000)}`,
+    });
+    expect(codes(b).sort()).toEqual(['directive.syntax', 'mermaid.too_large']);
+    expect(find(b, 'directive.syntax')[0]!.message).toMatch(/put a space/);
+  });
+
   it('reports a Mermaid file inside a paragraph, a missing one, and a duplicate of a fenced id', async () => {
     const b = await compile({
       'docs/index.md': '# Home\n\nText ![a](a.mmd) text.\n\n![b](missing.mmd)\n\n![c](dup.mmd)\n\n```mermaid {id="dup" alt="d"}\npie\n```\n',
@@ -273,7 +287,8 @@ describe('OpenAPI', () => {
     expect(html).toContain('<p class="ak-api-label">All of</p>');
     expect(html).toContain('<p class="ak-api-label">Any of</p>');
     expect(html).toContain('<a class="ak-api-ref" href="#schema-flight">Flight</a>');
-    expect(html).toContain('<pre class="ak-api-example"><code class="ak-lang-json">');
+    expect(html).toContain('<pre class="ak-api-example" tabindex="0"><code class="ak-lang-json">');
+    expect(html).toContain('<caption class="ak-visually-hidden">Parameters of GET /flights</caption>');
     expect(html).toContain('Deprecated');
     expect(html).toContain('<a href="https://example.com/field-guide">the field guide</a>');
     expect(html).toContain('string | null');
@@ -428,6 +443,100 @@ describe('OpenAPI', () => {
     expect(codes(b).sort()).toEqual(['directive.attribute', 'directive.attribute', 'directive.syntax', 'media.kind', 'media.kind', 'media.missing']);
   });
 
+  it('shows what common documents use, and warns about what it cannot show', async () => {
+    const spec = `openapi: 3.0.3
+info:
+  title: T
+  version: 1.0
+x-top: ignored
+paths:
+  x-internal: {note: not a path}
+  /a:
+    get:
+      tags: [One, Two]
+      operationId: getA
+      parameters:
+        - name: q
+          in: query
+          style: form
+          explode: false
+          schema: {type: integer, minimum: 0, exclusiveMinimum: true, maximum: 9, exclusiveMaximum: true}
+          examples:
+            small: {summary: Small, value: 1}
+      callbacks:
+        onDone:
+          '{$request.query.cb}':
+            post:
+              summary: Called when done
+              requestBody: {content: {application/json: {schema: {type: string}}}}
+              responses: {'200': {description: ack}}
+      responses:
+        200:
+          description: ok
+          links:
+            self: {operationId: getA, parameters: {q: $response.body#/q}, description: The same}
+          content:
+            application/json:
+              encoding: {}
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  base: &base {type: string, title: Base title}
+                  merged: {<<: *base, description: merged}
+                  maybe: {nullable: true, allOf: [{$ref: '#/components/schemas/B'}]}
+                  tuple: {type: array, prefixItems: [{type: string}, {type: integer}]}
+                  cond: {if: {type: string}, then: {minLength: 1}, else: {type: integer}}
+                  pat: {type: object, patternProperties: {'^x-': {type: string}}}
+                  odd: {type: object, propertyNames: {pattern: '^a'}, contains: {type: string}}
+                  linked: {$ref: '#/components/schemas/B', description: Sibling words}
+components:
+  schemas:
+    B: {type: string}
+`;
+    const b = await project(spec);
+    expect(b.ok).toBe(true);
+    const html = page(b, 'api').html;
+    expect(html).toContain('<span class="ak-api-badge">1.0</span>');
+    expect(html).toContain('greater than 0');
+    expect(html).toContain('less than 9');
+    expect(html).not.toContain('minimum 0');
+    expect(html).toContain('style form; not exploded');
+    expect(html).toContain('Example Small: <code>1</code>');
+    expect(html).toContain('Callbacks');
+    expect(html).toContain('Called when done');
+    expect(html).toContain('Links</p>');
+    expect(html).toContain('no other properties');
+    expect(html).toContain('Base title');
+    expect(html).toContain('<code class="ak-api-name">merged</code> <span class="ak-api-type">string</span>');
+    expect(html).toMatch(/<code class="ak-api-name">maybe<\/code> <span class="ak-api-type">all of <a class="ak-api-ref" href="#schema-b">B<\/a> \| null<\/span>/);
+    expect(html).toContain('Items, in order');
+    expect(html).toContain('<p class="ak-api-label">If</p>');
+    expect(html).toContain('names matching</em> <code>^x-</code>');
+    expect(html).toContain('Sibling words');
+    expect(html).not.toContain('x-internal');
+    // Listed under each of its tags.
+    expect(page(b, 'api').headings.filter((h) => h.text.startsWith('GET /a')).map((h) => h.id)).toEqual(['geta', 'geta-1']);
+    const warnings = b.diagnostics.filter((d) => d.code === 'openapi.unsupported').map((d) => d.message);
+    expect(warnings.some((m) => m.includes('"propertyNames"'))).toBe(true);
+    expect(warnings.some((m) => m.includes('"contains"'))).toBe(true);
+    expect(warnings.some((m) => m.includes('"encoding"'))).toBe(true);
+  });
+
+  it('reports reference cycles and numeric keys with their lines', async () => {
+    const cycle = await project('openapi: 3.1.0\ninfo: {title: T, version: "1"}\npaths:\n  /a: {$ref: "#/paths/~1b"}\n  /b: {$ref: "#/paths/~1a"}\n');
+    expect(cycle.diagnostics.find((d) => d.code === 'openapi.ref.unresolved')).toMatchObject({ line: 4 });
+    expect(cycle.diagnostics.find((d) => d.code === 'openapi.ref.unresolved')!.message).toMatch(/cycle/);
+    const b = await project('openapi: 3.1.0\ninfo: {title: T, version: "1"}\npaths:\n  /c:\n    get:\n      responses:\n        200:\n          $ref: "#/nope"\n');
+    expect(b.diagnostics.find((d) => d.code === 'openapi.ref.unresolved')).toMatchObject({ line: 8 });
+  });
+
+  it('caps the number of references on one page', async () => {
+    const b = await compile({ 'docs/index.md': `# Home\n\n${'::openapi{src="a.yaml"}\n\n'.repeat(7)}`, 'docs/a.yaml': 'openapi: 3.1.0\ninfo: {title: T, version: "1"}\n' });
+    expect(b.diagnostics.map((d) => d.code)).toEqual(['openapi.too_many']);
+    expect(page(b).html.match(/class="ak-openapi"/g)).toHaveLength(5);
+  });
+
   it('renders a large generated document quickly', async () => {
     const paths: Record<string, unknown> = {};
     const schemas: Record<string, unknown> = {};
@@ -498,7 +607,7 @@ describe('format 2 output', () => {
     await writeFile(script, '/* mermaid */');
     const site = await buildSite(b, root, { mermaidScript: script });
     expect(path.isAbsolute(clientAssets.mermaid)).toBe(true);
-    expect(clientAssets.mermaid.endsWith(path.join('dist', 'client', 'mermaid.js'))).toBe(true);
+    expect(clientAssets.mermaid.endsWith(path.join('dist', 'browser', 'mermaid.js'))).toBe(true);
     expect(site.files.get('_assets/mermaid.js')).toEqual({ kind: 'file', file: script, type: 'text/javascript; charset=utf-8' });
     const home = site.files.get('index.html') as { body: string };
     const plain = site.files.get('plain.html') as { body: string };
