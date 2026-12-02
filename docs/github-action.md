@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: Arksaw/arksaw-docs-kit@v0.1.0
+      - uses: Arksaw/arksaw-docs-kit@v0.2.0
         with:
           publish: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 ```

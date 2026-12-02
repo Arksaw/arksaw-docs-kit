@@ -68,6 +68,11 @@ describe.skipIf(!available)('Marionette docs (optional, local)', () => {
     const pages = files.filter((f) => f.endsWith('.html'));
     expect(pages.length).toBe(build.pages.length);
     // Every image and the video, and every diagram inlined.
+    // Every asset is used somewhere, and at least one use gives it a caption.
+    for (const a of build.assets) {
+      expect(a.usages.length, a.sourcePath).toBeGreaterThan(0);
+      expect(a.usages.some((u) => u.caption.trim() !== ''), `${a.sourcePath} has no captioned use`).toBe(true);
+    }
     const videos = build.assets.filter((a) => a.kind === 'video');
     expect(videos.length).toBeGreaterThanOrEqual(1);
     expect(files.filter((f) => f.startsWith('_media/')).length).toBe(build.assets.length);

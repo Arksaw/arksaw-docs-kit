@@ -24,6 +24,20 @@ const html = renderHtml(build.pages[0].html, {
 
 `compileProject(root, options)` reads `arksaw.yaml`, the docs folder and the updates folder under `root`, and returns a `Build`: the manifest, every page in reading order with its placeholder HTML, headings and front matter, the navigation tree, the updates newest first, every referenced media file as an `AssetRef`, and the diagnostics. `ok` is true when no diagnostic is an error.
 
+### Assets and their usages
+
+Each `AssetRef` is one media file, identified by its sha256: the same content referenced from two paths is one asset, whose `sourcePath` is a path in the bundle when there is one. Its `usages` list every place the asset is shown, in build order (pages in reading order, then updates newest first):
+
+```ts
+{ in: 'page', path: 'flight-tests/ft-001-passive-recording', alt: 'The goggles' black screen', caption: 'Raw capture at 28.0 s', index: 2 }
+```
+
+- `in` and `path`: the page (`DocPage.path`) or update (`Update.slug`) that shows it.
+- `alt` and `caption`: plain text as the page gives it, `""` when there is none. They are the same values the page's media placeholder carries, unescaped. An image inside a paragraph is shown without a caption, so its usage has none. A gallery's own caption is not any image's caption.
+- `index`: the position among the media placeholders in that page or update's HTML, counting from 0 in document order. Inlined SVG diagrams and references that failed to resolve are not media placeholders and are not counted.
+
+An asset used twice has two usages, each with its own text. Drafts left out of the build contribute none.
+
 It never throws for problems in the content; those are diagnostics. It throws only when it cannot read files, or when `arksaw.yaml` is missing.
 
 ## Placeholder HTML and renderHtml

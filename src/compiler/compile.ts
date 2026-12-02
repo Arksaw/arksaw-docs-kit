@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AssetRef, Build, CompileOptions, DocPage, Heading, Manifest, NavNode, NavSection, Update } from '../types';
 import { FORMAT_VERSION } from '../types';
-import { compareStrings, compareTuples, Diagnostics, escapeHtml, humanize, isIsoDate, SLUG } from '../util';
+import { compareStrings, compareTuples, Diagnostics, escapeHtml, humanize, isIsoDate, SLUG, unescapeHtml } from '../util';
 import { parseSectionConfig, validatePage, type SectionConfig } from '../schema/schema';
 import { loadManifest } from './manifest';
 import {
@@ -20,7 +20,7 @@ import {
   type HeadingInfo,
   type Token,
 } from './markdown';
-import { isDirectory, isFile, MediaResolver } from './media';
+import { isDirectory, isFile, MediaResolver, type ResolvedAsset } from './media';
 import { inlineSvg } from './svg';
 import { parseYaml, splitFrontMatter } from './yaml';
 
@@ -133,7 +133,8 @@ class Compiler {
   private readonly updatesByRel = new Map<string, Source>();
   private readonly drafts = new Set<string>();
   private readonly sectionConfigs = new Map<string, SectionConfig>();
-  private readonly assets = new Map<string, AssetRef>();
+  /** Referenced assets by sha256, the asset's identity. */
+  private readonly assets = new Map<string, ResolvedAsset>();
   private sections = new Map<string, Section>();
   private rootSection!: Section;
 
@@ -230,7 +231,7 @@ class Compiler {
       nav: this.navSection(this.rootSection),
       order: order.map((p) => p.path),
       updates,
-      assets: [...this.assets.values()].sort((a, b) => compareStrings(a.sourcePath, b.sourcePath)),
+      assets: this.assetsWithUsages(pages, updates),
       diagnostics,
     };
   }
@@ -248,6 +249,23 @@ class Compiler {
       this.diags.error('compile.failed', message, file);
       return fallback;
     }
+  }
+
+  /**
+   * The asset list with usages, read from the placeholders in the compiled HTML so usages always
+   * match what the pages show: pages in reading order, then updates as listed, then position.
+   */
+  private assetsWithUsages(pages: DocPage[], updates: Update[]): AssetRef[] {
+    const assets = new Map<string, AssetRef>();
+    for (const [sha, asset] of this.assets) assets.set(sha, { ...asset, usages: [] });
+    const collect = (where: 'page' | 'update', path: string, html: string) => {
+      placeholders(html).forEach((p, index) => {
+        assets.get(p.sha256)?.usages.push({ in: where, path, alt: p.alt, caption: p.caption, index });
+      });
+    };
+    for (const page of pages) collect('page', page.path, page.html);
+    for (const update of updates) collect('update', update.slug, update.html);
+    return [...assets.values()].sort((a, b) => compareStrings(a.sourcePath, b.sourcePath));
   }
 
   // ------------------------------------------------------------ loading
@@ -648,7 +666,7 @@ class Compiler {
     return rel;
   }
 
-  private async asset(src: Source, rel: string, line: number, expected: 'image' | 'video'): Promise<AssetRef | null> {
+  private async asset(src: Source, rel: string, line: number, expected: 'image' | 'video'): Promise<ResolvedAsset | null> {
     const result = await this.media.lookup(rel);
     if (!result.ok) {
       this.diags.error(result.code, result.message, result.file ?? src.rel, result.file ? result.line : line);
@@ -663,7 +681,10 @@ class Compiler {
       );
       return null;
     }
-    this.assets.set(result.asset.sourcePath, result.asset);
+    // One asset per sha256. The same content at two paths is one asset; prefer a copy that is in
+    // the bundle (the site can ingest it) over a pointer, then the first path in compile order.
+    const known = this.assets.get(result.asset.sha256);
+    if (!known || (!known.inBundle && result.asset.inBundle)) this.assets.set(result.asset.sha256, result.asset);
     return result.asset;
   }
 
@@ -815,11 +836,28 @@ class Compiler {
   }
 }
 
+const PLACEHOLDER = /<arksaw-media\s([^>]*)><\/arksaw-media>/g;
+const PLACEHOLDER_ATTR = /([a-z][a-z0-9-]*)="([^"]*)"/g;
+
+/**
+ * The media placeholders in compiled HTML, in document order. Compiled HTML escapes every '<' and
+ * '"' in content, so only placeholders the compiler wrote can match.
+ */
+export function placeholders(html: string): { sha256: string; alt: string; caption: string }[] {
+  const out: { sha256: string; alt: string; caption: string }[] = [];
+  for (const [, raw] of html.matchAll(PLACEHOLDER)) {
+    const attrs: Record<string, string> = {};
+    for (const [, name, value] of raw!.matchAll(PLACEHOLDER_ATTR)) attrs[name!] = unescapeHtml(value!);
+    if (attrs.sha256) out.push({ sha256: attrs.sha256, alt: attrs.alt ?? '', caption: attrs.caption ?? '' });
+  }
+  return out;
+}
+
 function toHeading(h: HeadingInfo): Heading {
   return { level: h.level, id: h.id, text: h.text };
 }
 
-function placeholder(asset: AssetRef, alt: string, caption: string): string {
+function placeholder(asset: ResolvedAsset, alt: string, caption: string): string {
   return `<arksaw-media sha256="${asset.sha256}" kind="${asset.kind}" alt="${escapeHtml(alt)}"${caption ? ` caption="${escapeHtml(caption)}"` : ''}></arksaw-media>`;
 }
 

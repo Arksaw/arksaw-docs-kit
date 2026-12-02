@@ -13,7 +13,7 @@ Pages show three kinds of media, all referenced by a path relative to the page. 
 ![Alt text for screen readers](images/ft-001/path-floor-plan.jpg "Caption under the image")
 ```
 
-An image alone in its paragraph with a title becomes a figure with that caption. Without a title, or in the middle of text, it is a plain image. Every image needs alt text; `check` warns when it is empty (`media.alt`).
+An image alone in its paragraph with a title becomes a figure with that caption. Without a title, or in the middle of text, it is a plain image. Every image needs alt text; `check` warns when it is empty (`media.alt`). The site also keeps each image's alt text and caption from every page that shows it, for its media viewer.
 
 Supported types are `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp` and `.avif`. Anything else is an error (`media.unsupported`). Keep photos next to the page that shows them, in `images/<page>/`, downscaled to a few hundred kilobytes. The site makes the smaller renditions itself.
 

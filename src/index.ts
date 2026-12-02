@@ -6,6 +6,7 @@ export { contentCss } from './content-css';
 export { FORMAT_VERSION } from './types';
 export type {
   AssetRef,
+  AssetUsage,
   Build,
   CompileOptions,
   Diagnostic,

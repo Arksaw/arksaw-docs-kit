@@ -210,6 +210,7 @@ describe('compileProject on a valid project', async () => {
         sourcePath: 'docs/media/clip.mp4',
         inBundle: false,
         assetId: '7c1e4b0a-0000-4000-8000-000000000000',
+        usages: [{ in: 'page', path: 'guide', alt: '', caption: 'A clip', index: 2 }],
       },
       {
         sha256: createHash('sha256').update(PNG).digest('hex'),
@@ -218,6 +219,12 @@ describe('compileProject on a valid project', async () => {
         bytes: PNG.length,
         sourcePath: 'docs/research/images/photo.png',
         inBundle: true,
+        usages: [
+          { in: 'page', path: 'guide', alt: 'Photo', caption: 'A photo', index: 0 },
+          { in: 'page', path: 'guide', alt: 'tiny', caption: '', index: 1 },
+          { in: 'page', path: 'guide', alt: 'One', caption: 'First', index: 3 },
+          { in: 'page', path: 'guide', alt: 'Two', caption: '', index: 4 },
+        ],
       },
     ]);
   });
