@@ -53,6 +53,19 @@ nav_order: 3
 - **No raw HTML:** it shows as text. Use the directives instead (`::toc`, `::video{...}`, `:::gallery`).
 - **Images and video:** see the `arksaw-docs-media` skill.
 
+## Tell it visually
+
+A page that explains how something works, or how to use it, pairs its text with something to look at. Choose by what is being explained:
+
+- **A screen or a UI state** gets a screenshot of exactly that state (see the `arksaw-docs-media` skill).
+- **A flow, pipeline or decision** gets an SVG diagram.
+- **A calculation or rule** gets a worked example: realistic made-up inputs in a table, the steps, and the result, using the same names the product shows.
+- **Command-line use** gets the command and its output as a fenced code block, never a picture of a terminal.
+
+Order each topic as: one paragraph on what it is and why it matters, the picture or example, then the detail. Someone who reads only the figures and their captions should still follow the story.
+
+For a rule with edge cases, write the normal case first, then one short subsection per edge case, each with its own small example of the input and what the user then sees and where (which screen, which column, which total). Name the cases as a reader would search for them ("Paying down a loan", not "Case 3").
+
 ## 5. Check, fix, preview
 
 ```sh

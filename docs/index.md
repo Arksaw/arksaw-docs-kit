@@ -17,7 +17,7 @@ It is one package, `@arksaw/docs-kit`, used three ways:
 In a project repository, install the kit and add a manifest:
 
 ```sh
-npm i -D github:Arksaw/arksaw-docs-kit#v0.3.0
+npm i -D github:Arksaw/arksaw-docs-kit#v0.4.0
 ```
 
 ```yaml

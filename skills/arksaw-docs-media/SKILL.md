@@ -28,6 +28,16 @@ The quoted title is the caption. An image alone in its paragraph with a caption 
 - Downscale before committing: about 1600 px on the long side and a few hundred kilobytes (JPEG for photos, PNG for screenshots and line art). The site makes smaller renditions itself.
 - Types: `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`, `.avif`. Remote images are errors; so are files outside the docs and updates folders, or in hidden folders.
 
+## Screenshots
+
+- **Demo data only.** The docs are public. Capture from a build running seeded or demo data; never show real personal, customer or financial data, account numbers, emails, tokens or internal hostnames. If the project has no demo data, make some before taking screenshots.
+- **Script the capture** (for example with Playwright) and keep the script in the repository, so every screenshot can be regenerated when the UI changes. A screenshot that cannot be regenerated goes stale unnoticed.
+- **Consistent frame:** one viewport for the whole doc set (1440 by 900 is a good desktop default; add a phone size only for pages about small screens), one theme, 2x pixel density, then downscale to about 1600 px wide. PNG.
+- **Crop to the subject.** Show the panel, table or dialog the text is about, not the whole window, unless the page is an overview.
+- **Name files for what they show:** `transfers-matched-pair.png`, not `screenshot-3.png`.
+- **Do not draw on the pixels.** Say what to notice in the caption; if a callout is needed, crop tighter or follow the figure with a short numbered list.
+- A sequence of states (before, during, after) is a gallery, one caption per step.
+
 Several related images go in a gallery, one per line, each with its own alt and caption; the gallery's caption is for the set:
 
 ```markdown

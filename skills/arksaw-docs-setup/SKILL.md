@@ -12,7 +12,7 @@ Before you finish, run `npx arksaw-docs check` and fix every diagnostic it print
 ## 1. Install the kit and scaffold
 
 ```sh
-npm i -D github:Arksaw/arksaw-docs-kit#v0.3.0
+npm i -D github:Arksaw/arksaw-docs-kit#v0.4.0
 npx arksaw-docs init --slug my-project --name "My project" --description "One line about it." --started 2026-11-22
 ```
 

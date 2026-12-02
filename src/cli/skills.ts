@@ -5,7 +5,7 @@
 // field (a string-to-string map that Claude Code and other clients carry but do not interpret):
 //
 //   metadata:
-//     arksaw-docs-version: "0.3.0"
+//     arksaw-docs-version: "0.4.0"
 //     arksaw-docs-sha256: "<sha256 of the file without these three lines>"
 //
 // The hash covers exactly what the kit wrote, minus those lines, so editing anything else in the

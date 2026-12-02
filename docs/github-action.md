@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: Arksaw/arksaw-docs-kit@v0.3.0
+      - uses: Arksaw/arksaw-docs-kit@v0.4.0
         with:
           publish: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 ```

@@ -35,7 +35,7 @@ with `npx arksaw-docs serve` in this repo.
 ## Using it in a project
 
 ```sh
-npm i -D github:Arksaw/arksaw-docs-kit#v0.3.0   # the prepare script builds it on install
+npm i -D github:Arksaw/arksaw-docs-kit#v0.4.0   # the prepare script builds it on install
 npx arksaw-docs init                             # once: arksaw.yaml, docs/, updates/, the workflow
 npx arksaw-docs skills install                   # Claude Code skills in .claude/skills/
 npx arksaw-docs check                            # file:line: severity code message

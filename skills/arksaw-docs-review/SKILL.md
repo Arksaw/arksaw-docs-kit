@@ -25,6 +25,8 @@ Review the changed files (`git diff --name-only origin/main...HEAD -- arksaw.yam
 8. **No large media committed**: videos and big files are `.ref` pointers made with `npx arksaw-docs media push`; photos are downscaled (a few hundred kilobytes). `git diff --stat` shows file sizes.
 9. **Terms are defined once**, where first needed or on a terms page, and used consistently; acronyms are expanded once.
 10. **New pages are in the right section** and have `nav_order` where the section is ordered.
+11. **Explanations are shown, not only told.** A page on how something works or how to use it has a screenshot, a diagram or a worked example beside the text; calculations and rules have a worked example and their edge cases; command-line output is text, not an image.
+12. **Screenshots are safe and repeatable**: demo data only (no real personal, customer or financial data, credentials or internal hostnames), captured by a script in the repository, one consistent viewport and theme.
 
 ## Report
 
