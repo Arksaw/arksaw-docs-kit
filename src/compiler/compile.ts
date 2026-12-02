@@ -28,6 +28,12 @@ import { inlineSvg } from './svg';
 import { parseYaml, splitFrontMatter } from './yaml';
 
 export const SECTION_FILE = '_section.yaml';
+/** Largest HTML a page or update may compile to. */
+export const MAX_PAGE_HTML = 10_000_000;
+/** Most ::openapi references on one page. */
+export const MAX_OPENAPI_PER_PAGE = 5;
+/** Mermaid's own limit (its maxTextSize): it refuses to draw a longer source. */
+export const MAX_MERMAID_CHARS = 50_000;
 const UNORDERED = 1_000_000;
 const UPDATE_NAME = /^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
 const ALLOWED_SCHEMES = new Set(['http', 'https', 'mailto']);
@@ -224,7 +230,12 @@ class Compiler {
     for (const src of [...this.docs, ...this.updates]) {
       await this.guard(src.rel, undefined, async () => {
         await this.analyse(src);
-        this.readUsages(src, renderTokens(src.tokens));
+        let html = renderTokens(src.tokens);
+        if (html.length > MAX_PAGE_HTML) {
+          this.diags.error('page.too_large', `the page's HTML would be ${(html.length / 1_000_000).toFixed(1)} MB; the limit is ${MAX_PAGE_HTML / 1_000_000} MB. Split the page`, src.rel, 1);
+          html = '';
+        }
+        this.readUsages(src, html);
       });
     }
     this.validateSchemas();
@@ -334,7 +345,7 @@ class Compiler {
         this.diags.error(
           'asset.slug.invalid',
           origin.id === asset.sourcePath
-            ? `the file name of this ${what} gives an empty slug; name it with letters or digits (a-z, 0-9)`
+            ? `the file name of this ${what} cannot be made into a slug: it has no letters or digits, or has some outside a-z and 0-9 (accents are removed, other scripts are not). Rename the file with a-z, 0-9 and hyphens`
             : `the ${what}'s id "${asset.slug}" is not a slug: lower-case letters, digits and single hyphens`,
           origin.file,
           origin.line,
@@ -623,6 +634,8 @@ class Compiler {
         if (image) standalone.add(image);
       } else if (tok.type === 'fence' && /^mermaid(\s|$)/.test(tok.info.trim())) {
         this.mermaidFence(src, tok, line);
+      } else if (tok.type === 'fence' && /^mermaid\{/.test(tok.info.trim())) {
+        this.diags.error('directive.syntax', 'put a space between "mermaid" and its attributes: ```mermaid {id="..."}; as written it is a code block', src.rel, line);
       }
     }
 
@@ -816,12 +829,15 @@ class Compiler {
   }
 
   /** The figure for a Mermaid diagram: its source, which the host's script draws. */
-  private mermaidHtml(src: Source, asset: ResolvedAsset, source: string, alt: string, caption: string): string {
+  private mermaidHtml(src: Source, asset: ResolvedAsset, source: string, alt: string, caption: string, line?: number): string {
+    if (source.length > MAX_MERMAID_CHARS) {
+      this.diags.error('mermaid.too_large', `the Mermaid diagram "${asset.slug}" is ${source.length} characters; Mermaid draws at most ${MAX_MERMAID_CHARS}. Split it`, src.rel, line);
+    }
     src.features.add('mermaid');
     const altAttr = alt ? ` data-ak-alt="${escapeHtml(alt)}"` : '';
     return (
       `<figure class="ak-figure ak-mermaid"${this.assetAttrs(asset, alt, caption)}${altAttr}>` +
-      `<pre class="ak-mermaid-source">${escapeHtml(source.replace(/\s+$/, ''))}</pre>` +
+      `<pre class="ak-mermaid-source">${escapeHtml(source.trimEnd())}</pre>` +
       `${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ''}</figure>\n`
     );
   }
@@ -869,7 +885,7 @@ class Compiler {
     if (!this.registerAsset(asset, { id: `${src.rel}:${line}`, file: src.rel, line })) return;
     const alt = (attrs.alt ?? '').trim();
     if (!alt) this.diags.warn('media.alt', `Mermaid diagram "${id}" has no alt text`, src.rel, line);
-    tok.meta = { html: this.mermaidHtml(src, asset, content, alt, (attrs.caption ?? '').trim()) };
+    tok.meta = { html: this.mermaidHtml(src, asset, content, alt, (attrs.caption ?? '').trim(), line) };
   }
 
   /**
@@ -877,11 +893,17 @@ class Compiler {
    * anywhere, so a link may point at an operation.
    */
   private async openApiDirectives(src: Source): Promise<void> {
+    let count = 0;
     for (const tok of src.tokens) {
       if (tok.type !== 'ak_directive') continue;
       const meta = tok.meta as DirectiveMeta;
       if (meta.name !== 'openapi' || meta.error) continue;
       const line = this.fileLine(src, tok.map?.[0] ?? 0);
+      if (++count > MAX_OPENAPI_PER_PAGE) {
+        meta.html = '';
+        if (count === MAX_OPENAPI_PER_PAGE + 1) this.diags.error('openapi.too_many', `a page may show at most ${MAX_OPENAPI_PER_PAGE} OpenAPI references; put each on a page of its own`, src.rel, line);
+        continue;
+      }
       for (const key of Object.keys(meta.attrs)) {
         if (!['src', 'caption'].includes(key)) this.diags.error('directive.attribute', `::openapi has no attribute "${key}"; it takes src, caption`, src.rel, line);
       }
@@ -957,7 +979,7 @@ class Compiler {
       const loaded = await this.textAsset(src, rel, line);
       if (!loaded) return '';
       if (!alt) this.diags.warn('media.alt', `Mermaid diagram ${rel} has no alt text`, src.rel, line);
-      return this.mermaidHtml(src, loaded.asset, loaded.text, alt, caption);
+      return this.mermaidHtml(src, loaded.asset, loaded.text, alt, caption, line);
     }
     if (textKind === 'diagram') {
       const result = await this.media.text(rel);

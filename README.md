@@ -27,7 +27,8 @@ Pages are CommonMark with YAML front matter and four directives (`::toc`, `::vid
 `::openapi{...}`, `:::gallery`). Raw HTML is off. Images use image syntax with the title as
 caption; SVG diagrams are sanitised and inlined so they follow the theme; Mermaid diagrams (`.mmd`
 files or fenced blocks with an `id`) are drawn in the reader's browser by a script the kit ships
-(`clientAssets.mermaid`); an OpenAPI 3.0 or 3.1 document becomes a static API reference. Every
+(`clientAssets.mermaid`, or `@arksaw/docs-kit/mermaid.js`; third-party licences in
+`dist/browser/THIRD_PARTY_NOTICES.txt`); an OpenAPI 3.0 or 3.1 document becomes a static API reference. Every
 media file has a slug, taken from its file name and unique per kind, which the site uses to keep
 its history. A folder's `_section.yaml` can enforce a page
 template (file name pattern, front matter fields, required headings), alone or from a shared
@@ -92,8 +93,9 @@ src/index.ts          library entry: compileProject, renderHtml, contentCss, FOR
                       sanitizeSvg, clientAssets
 src/compiler/         manifest, front matter, Markdown and directives, media, SVG sanitiser,
                       OpenAPI renderer
-src/client/           @arksaw/docs-kit/client: read API client and read commands (browser-safe);
-                      mermaid.ts: the Mermaid browser script for clientAssets
+src/client/           @arksaw/docs-kit/client: read API client and read commands (browser-safe)
+src/browser/          the Mermaid script, bundled into dist/browser/ with Mermaid inside: host
+                      page (mermaid.ts), renderer frame (renderer.ts), final allowlist (sanitize.ts)
 src/schema/           _section.yaml schemas and the shared presets
 src/site/             the static preview site used by serve and build
 src/cli/              the arksaw-docs commands (templates.ts: the project docs workflow)

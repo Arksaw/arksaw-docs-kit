@@ -17,5 +17,5 @@
     "noEmit": true
   },
   "include": ["src", "test", "tsup.config.ts", "vitest.config.ts", "vitest.browser.config.ts"],
-  "exclude": ["src/client", "test/browser"]
+  "exclude": ["src/browser", "test/browser"]
 }

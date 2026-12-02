@@ -1,7 +1,7 @@
 import { parseDocument } from 'htmlparser2';
 import type { ChildNode, Element } from 'domhandler';
 import { describe, expect, it } from 'vitest';
-import { inlineSvg, splitFirstCompound } from '../src/compiler/svg';
+import { inlineSvg, sanitizeSvg, splitFirstCompound } from '../src/compiler/svg';
 
 /** Everything a browser could execute or fetch, checked on the output parsed as HTML. */
 function assertSafe(html: string): void {
@@ -200,5 +200,14 @@ describe('inlineSvg sanitiser', () => {
     expect(splitFirstCompound('.a ~ .b')).toBeNull();
     expect(splitFirstCompound('.a ')).toBeNull();
     expect(splitFirstCompound(`${'('.repeat(5000)} .a`)).toBeNull();
+  });
+  it('keeps title and desc as text only, so they cannot swallow the host page', () => {
+    for (const inner of ['<title><g/></title>', '<desc><path d="M0"/></desc>', '<title>a<![CDATA[<b>]]><g><text>t</text></g></title>']) {
+      const result = inlineSvg(wrap(`${inner}<rect width="1" height="1"/>`), 'x');
+      expect(result.html, inner).toMatch(/<(title|desc)>[^<]*<\/(title|desc)><rect/);
+      expect(result.removed.some((r) => r.startsWith('markup inside')), inner).toBe(true);
+      assertSafe(result.html);
+    }
+    expect(sanitizeSvg(wrap('<title><g/>x</title>'))).toContain('<title>x</title>');
   });
 });

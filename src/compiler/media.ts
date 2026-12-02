@@ -30,18 +30,18 @@ export function mediaType(file: string): { kind: 'image' | 'video'; mimeType: st
 }
 
 /**
- * An asset's slug (CONTRACT.md section 2): the file name without its extension, lower-cased, each
- * run of characters outside [a-z0-9] replaced by one hyphen, leading and trailing hyphens removed.
- * "" when nothing is left (asset.slug.invalid).
+ * An asset's slug (CONTRACT.md section 2): the file name without its extension, with accents
+ * removed (Unicode NFKD, combining marks dropped: "Résumé" is "resume"), lower-cased, each run of
+ * characters outside [a-z0-9] replaced by one hyphen, leading and trailing hyphens removed. ""
+ * (asset.slug.invalid) when nothing is left, or when the name has letters or digits that have no
+ * a-z or 0-9 form ("日本", "straße"), which would otherwise vanish from the slug.
  */
 export function assetSlug(fileName: string): string {
   const base = path.posix.basename(fileName);
   const dot = base.lastIndexOf('.');
-  const stem = dot > 0 ? base.slice(0, dot) : base;
-  return stem
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+  const stem = (dot > 0 ? base.slice(0, dot) : base).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  if (/[^\x00-\x7f]/.test(stem.replace(/[^\p{L}\p{N}]/gu, ''))) return '';
+  return stem.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 }
 
 /** Assets that are text files in the bundle, which the compiler reads itself. */

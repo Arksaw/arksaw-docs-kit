@@ -135,6 +135,11 @@ export const contentCss = String.raw`
 .ak-content .ak-api-md-heading { font-weight: 600; }
 .ak-content .ak-api-example { font-size: 0.82rem; max-height: 28rem; }
 .ak-content .ak-api-schema { margin: 0 0 1.8em; }
+.ak-content .ak-api-schema-title { font-size: 0.85rem; font-style: italic; color: var(--ak-muted); }
+.ak-content .ak-api-callback { margin: 0 0 1em; padding-left: 12px; border-left: 3px solid var(--ak-c-rule); }
+.ak-content .ak-api-callback-title { font-weight: 600; }
+.ak-content .ak-api-example:focus-visible { outline: 2px solid var(--ak-accent); outline-offset: 2px; }
+.ak-content .ak-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 .ak-content .ak-section-contents { padding-left: 1.2em; }
 .ak-content .ak-section-contents .ak-section-contents { margin: 0.3em 0 0.5em; }

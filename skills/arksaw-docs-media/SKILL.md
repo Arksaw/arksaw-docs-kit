@@ -21,10 +21,10 @@ Before you finish, run `npx arksaw-docs check` and fix every diagnostic it print
 
 ## Slugs: the name is the identity
 
-Every image, video, diagram, Mermaid diagram and OpenAPI document has a **slug**, made from its file name: lower case, each run of other characters replaced by one hyphen (`Payoff Chart.png` is `payoff-chart`). A fenced Mermaid block uses its `id`. The site keeps a history of each item by slug.
+Every image, video, diagram, Mermaid diagram and OpenAPI document has a **slug**, made from its file name: accents removed, lower case, each run of other characters replaced by one hyphen (`Payoff Chart.png` is `payoff-chart`, `Résumé.png` is `resume`). A fenced Mermaid block uses its `id`. The site keeps a history of each item by slug.
 
 - Slugs must be **unique per kind** across the whole project, folders included: `a/logo.png` and `b/logo.png` are an error (`asset.slug.duplicate`, reported on both). An image and a diagram may share a slug.
-- A name with no letters or digits is an error (`asset.slug.invalid`).
+- A name with no letters or digits, or with letters that have no a-z form (`日本.png`, `straße.png`), is an error (`asset.slug.invalid`): name media files with a-z, 0-9 and hyphens.
 - **Changing a file and keeping its name** records a new version of the same item. **Moving** it to another folder keeps its history. **Renaming** it starts a new item with a fresh history, and the old one is shown as orphaned. Rename only when it really is a different figure.
 - Name files for what they show (`transfers-matched-pair.png`, `sync-flow.mmd`), not `screenshot-3.png` or `diagram.svg`: those collide and say nothing.
 
@@ -128,7 +128,7 @@ flowchart LR
 - Use a `.mmd` file when the diagram is shown on more than one page or is long; a fenced block when it belongs to one page.
 - A Mermaid figure goes in its own paragraph; inside a sentence it is an error (`mermaid.inline`).
 - The site draws it in the reader's browser, with the page's light or dark colours: do not set colours, themes or `%%{init}%%` in the source. Without scripts the reader sees the source, so keep node names readable.
-- Mermaid runs in strict mode: no `click` links or callbacks, no HTML in labels, and no image shapes (`img@{...}`; use a screenshot or an SVG instead).
+- Diagrams are drawings, not pages: `click` links and callbacks, sequence-diagram `link`/`links` menus and links in labels are removed, and image shapes (`img@{...}`) make the diagram fail (use a screenshot or an SVG instead). Labels are text; bold, italic, line breaks and code survive, while HTML such as images, forms and `style` is removed. `%%{init}%%` cannot change the theme or security settings. Mermaid refuses sources over 50,000 characters (`mermaid.too_large`).
 - `check` does not validate Mermaid syntax. Look at every diagram in `npx arksaw-docs serve`: a diagram that does not parse shows its source and an error there and on the site.
 
 ## OpenAPI references
@@ -141,10 +141,10 @@ Generate the API's OpenAPI 3.0 or 3.1 document (YAML or JSON) and show it on a p
 ::openapi{src="api/openapi.yaml" caption="The sync API, generated from the server"}
 ```
 
-- The page gets one `##` section per tag and one `###` per operation; links like `[create a flight](api.md#createflight)` use the `operationId`, lower-cased. Do not repeat endpoint details elsewhere; link to them.
+- The page gets one `##` section per tag and one `###` per operation (an operation with several tags appears under each); links like `[create a flight](api.md#createflight)` use the `operationId`, lower-cased. Do not repeat endpoint details elsewhere; link to them. At most five references per page.
 - One file: `$ref`s must point inside the document (`#/components/...`). Bundle a split specification into one file first (`redocly bundle`, `swagger-cli bundle`). External references are `openapi.ref.unresolved`; Swagger 2.0 is `openapi.version` (convert it to OpenAPI 3).
 - Generate it, do not hand-edit it: commit the generated file, or generate it in CI before `check` (see the `arksaw-docs-ci` skill). Keep its name stable (`openapi.yaml`): the name is its slug and its history.
-- Descriptions in the document are Markdown with raw HTML off, as in pages.
+- Descriptions in the document are CommonMark, more limited than pages: raw HTML shows as text, only absolute `https://`, `http://` and `mailto:` links work (relative links keep their text but lose the link), images and directives are dropped, and headings become bold paragraphs. Anything the reference cannot show (some schema keywords, `encoding`) is reported by `check` as `openapi.unsupported`.
 
 ## Reference
 

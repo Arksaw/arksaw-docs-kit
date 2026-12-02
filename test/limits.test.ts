@@ -1,0 +1,95 @@
+// Small hostile inputs must not make a compile slow or large: each runs under a time bound and,
+// where output could explode, a size bound. Inputs from the security review of format 2.
+
+import { describe, expect, it } from 'vitest';
+import { inlineSvg } from '../src/compiler/svg';
+import { compileProject } from '../src/index';
+import type { Build } from '../src/types';
+import { makeProject, MANIFEST } from './helpers';
+
+const compile = async (files: Record<string, string>) => compileProject(await makeProject({ 'arksaw.yaml': MANIFEST, 'docs/index.md': '# Home\n', ...files }));
+const codes = (b: Build) => [...new Set(b.diagnostics.map((d) => d.code))].sort();
+const html = (b: Build, path = 'api') => b.pages.find((p) => p.path === path)?.html ?? '';
+
+async function timed<T>(limitMs: number, work: () => Promise<T> | T): Promise<T> {
+  const started = performance.now();
+  const result = await work();
+  const ms = performance.now() - started;
+  expect(ms, `took ${Math.round(ms)} ms`).toBeLessThan(limitMs);
+  return result;
+}
+
+const api = (spec: string, directives = 1) => ({
+  'docs/api.md': `# API\n\n${'::openapi{src="spec.yaml"}\n\n'.repeat(directives)}`,
+  'docs/spec.yaml': spec,
+});
+
+describe('compile limits', () => {
+  it('a oneOf of self-references through a non-component pointer', async () => {
+    for (const n of [20, 30, 60]) {
+      const refs = Array.from({ length: n }, () => '{$ref: "#/x-s/a"}').join(', ');
+      const spec = `openapi: 3.1.0\ninfo: {title: T, version: "1"}\nx-s:\n  a: {oneOf: [${refs}]}\npaths:\n  /a:\n    get:\n      responses:\n        "200":\n          description: ok\n          content:\n            application/json:\n              schema: {$ref: "#/x-s/a"}\n`;
+      const b = await timed(3000, () => compile(api(spec)));
+      expect(html(b).length, `n=${n}`).toBeLessThan(6_000_000);
+    }
+  });
+
+  it('thousands of operations sharing one schema with a long description', async () => {
+    const description = 'word '.repeat(40_000);
+    let spec = `openapi: 3.1.0\ninfo: {title: T, version: "1"}\ncomponents:\n  schemas:\n    S:\n      type: object\n      description: "${description}"\n      properties: {a: {type: string, description: "${description.slice(0, 2000)}"}}\npaths:\n`;
+    for (let i = 0; i < 3000; i++) spec += `  /p${i}:\n    get:\n      responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/S"}}}}}\n`;
+    const b = await timed(8000, () => compile(api(spec)));
+    expect(html(b).length).toBeLessThan(12_000_000);
+    expect(codes(b)).toContain('openapi.truncated');
+  });
+
+  it('many ::openapi directives on one page', async () => {
+    const spec = `openapi: 3.1.0\ninfo: {title: T, version: "1"}\npaths:\n  /a:\n    get: {summary: A, responses: {"200": {description: ok}}}\n`;
+    const b = await timed(4000, () => compile(api(spec, 3000)));
+    expect(codes(b)).toContain('openapi.too_many');
+    expect(html(b).length).toBeLessThan(2_000_000);
+  });
+
+  it('a Mermaid source of trailing spaces', async () => {
+    const src = `flowchart LR\n${' '.repeat(200_000)}x`;
+    await timed(1500, () => compile({ 'docs/a.md': `# A\n\n![d](d.mmd)\n\n\`\`\`mermaid {id="f" alt="f"}\n${src}\n\`\`\`\n`, 'docs/d.mmd': src }));
+  });
+
+  it('long SVG attribute and CSS values', async () => {
+    await timed(1500, () => inlineSvg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect fill="${'a'.repeat(50_000)}"/><style>.a { fill: ${'a'.repeat(50_000)} }</style><rect style="fill: ${'b'.repeat(50_000)}"/></svg>`, 'x'));
+  });
+
+  it('an OpenAPI map with 50,000 keys, and duplicate keys', async () => {
+    let spec = 'openapi: 3.1.0\ninfo: {title: T, version: "1"}\nx-big:\n';
+    for (let i = 0; i < 50_000; i++) spec += `  k${i}: ${i}\n`;
+    const b = await timed(4000, () => compile(api(spec)));
+    expect(b.ok).toBe(true);
+    const dup = await compile(api('openapi: 3.1.0\ninfo: {title: T, version: "1"}\ninfo: {title: U, version: "2"}\n'));
+    expect(dup.diagnostics.find((d) => d.code === 'openapi.invalid' && d.file === 'docs/spec.yaml')).toMatchObject({ line: 3 });
+    expect(dup.diagnostics.find((d) => d.file === 'docs/spec.yaml')!.message).toContain('"info" is given twice');
+  });
+
+  it('front matter with 50,000 keys, and duplicate keys', async () => {
+    let fm = '---\n';
+    for (let i = 0; i < 50_000; i++) fm += `k${i}: ${i}\n`;
+    await timed(4000, () => compile({ 'docs/a.md': `${fm}---\n# A\n` }));
+    const dup = await compile({ 'docs/a.md': '---\nsummary: a\nsummary: b\n---\n# A\n' });
+    expect(dup.diagnostics.find((d) => d.code === 'frontmatter.yaml')).toMatchObject({ file: 'docs/a.md', line: 3 });
+  });
+
+  it('80,000 unresolved references', async () => {
+    let spec = 'openapi: 3.1.0\ninfo: {title: T, version: "1"}\ncomponents:\n  schemas:\n    A:\n      allOf:\n';
+    for (let i = 0; i < 80_000; i++) spec += `        - {$ref: "#/nope/${i}"}\n`;
+    const b = await timed(6000, () => compile(api(spec)));
+    const refs = b.diagnostics.filter((d) => d.code === 'openapi.ref.unresolved');
+    expect(refs.length).toBeGreaterThan(0);
+    expect(refs.length).toBeLessThanOrEqual(101);
+  });
+
+  it('a page whose HTML would be enormous', async () => {
+    const row = `| ${'x'.repeat(50)} | ${'y'.repeat(50)} |\n`;
+    const b = await timed(8000, () => compile({ 'docs/big.md': `# Big\n\n| a | b |\n| - | - |\n${row.repeat(120_000)}` }));
+    expect(codes(b)).toContain('page.too_large');
+    expect(html(b, 'big').length).toBeLessThan(1000);
+  });
+});

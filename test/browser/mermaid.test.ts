@@ -15,6 +15,51 @@ import { makeProject, MANIFEST } from '../helpers';
 
 const CSP = "default-src 'self'";
 
+/** Every way of making a request from a diagram the security review found, and more. */
+const VECTORS = [
+  '# Vectors',
+  '```mermaid {id="labels" alt="Labels"}',
+  'flowchart LR',
+  `  a["<img src='/probe/img'>"] --> b["<img src='http://other.invalid/x'>"]`,
+  `  c["<video poster='/probe/poster' src='/probe/video'></video><audio src='/probe/audio'></audio>"]`,
+  `  d["<picture><source srcset='/probe/source'></picture><img srcset='/probe/srcset 1x'>"]`,
+  `  e["<input type=image src='/probe/input'><table background='/probe/table'><tr><td background='/probe/td'>x</td></tr></table>"]`,
+  `  f["<svg><image href='/probe/svgimage'/></svg>"]`,
+  `  g["<span style='background-image:image-set(&quot;/probe/imageset&quot; 1x)'>s</span>"]`,
+  `  h["<span style='background:u\\72l(/probe/escaped)'>t</span>"]`,
+  `  i["<form action='/probe/form'><input type=password name=p><button>Go</button></form>"]`,
+  `  j["<span id=CONFIG>clobber</span>"]`,
+  `  k["<a href='/probe/link'>link</a>"]`,
+  '  l["<b>bold</b> and <i>italic</i><br>second line"]',
+  '  click a href "https://other.invalid/click"',
+  '```',
+  '```mermaid {id="state" alt="State"}',
+  'stateDiagram-v2',
+  "  classDef evil background-image:image-set('/probe/statedef' 1x)",
+  '  S1 --> S2',
+  '  class S1 evil',
+  "  style S2 background-image:image-set('/probe/statestyle' 1x)",
+  '```',
+  '```mermaid {id="sequence" alt="Sequence"}',
+  'sequenceDiagram',
+  '  participant CONFIG',
+  '  participant CONFIG2',
+  '  link CONFIG: Dashboard @ https://other.invalid/dash',
+  '  links CONFIG2: {"Repo": "https://other.invalid/repo"}',
+  '  CONFIG->>CONFIG2: hi',
+  '```',
+  '```mermaid {id="directive" alt="Directive"}',
+  '%%{init: {"securityLevel": "loose", "themeCSS": "body{background:url(/probe/themecss)}", "dompurifyConfig": {"ALLOWED_TAGS": ["img"]}}}%%',
+  'flowchart LR',
+  `  a["<img src='/probe/init'>"] --> b`,
+  '```',
+  '```mermaid {id="shape" alt="Image shape"}',
+  'flowchart LR',
+  '  a --> pic@{ img: "/probe/shape.png", label: "Pic", pos: "t", h: 40 }',
+  '```',
+  '',
+].join('\n');
+
 const FILES = {
   'arksaw.yaml': MANIFEST,
   'docs/index.md': `# Home
@@ -37,6 +82,9 @@ flowchart LR
 ![Broken](broken.mmd)
 `,
   'docs/plain.md': '# Plain\n\nNo diagrams.\n',
+  'docs/vectors.md': VECTORS,
+  'docs/svg.md': '# Svg\n\n![Hostile](hostile.svg "Hostile")\n\nAfter the diagram.\n\n## Still here\n',
+  'docs/hostile.svg': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><title><g/></title><desc><path d="M0"/></desc><style>p { color: red }</style><rect width="10" height="10"/></svg>',
   'docs/hand.mmd': 'sequenceDiagram\n  A->>B: hello\n  B-->>A: hi\n',
   'docs/broken.mmd': 'flowchart LR\n  a --> --> b ((\n',
 };
@@ -45,6 +93,10 @@ let browser: Browser | null = null;
 let server: Server;
 let base = '';
 let skip = '';
+/** Every request the server received, by path. */
+const hits: string[] = [];
+/** Pages under /open/ are served with no content security policy at all. */
+const OPEN = 'open/';
 
 beforeAll(async () => {
   if (!existsSync(clientAssets.mermaid)) throw new Error(`${clientAssets.mermaid} is missing: run "npm run build" first`);
@@ -61,13 +113,16 @@ beforeAll(async () => {
   server = createServer((req, res) => {
     void (async () => {
       let p = decodeURIComponent((req.url ?? '/').split('?')[0]!).replace(/^\/+/, '');
+      hits.push(p);
+      const open = p.startsWith(OPEN);
+      if (open) p = p.slice(OPEN.length);
       if (p === '') p = 'index.html';
       const entry = site.files.get(p);
       if (!entry) return res.writeHead(404).end();
       let body: string | Buffer = entry.kind === 'text' ? entry.body : await readFile(entry.file);
       // The preview's one inline script (theme boot) is the preview's, not the host's.
       if (p.endsWith('.html')) body = String(body).replace(/<script>[\s\S]*?<\/script>/g, '');
-      res.writeHead(200, { 'Content-Type': entry.type, 'Content-Security-Policy': CSP }).end(body);
+      res.writeHead(200, { 'Content-Type': entry.type, ...(open ? {} : { 'Content-Security-Policy': CSP }) }).end(body);
     })();
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -230,5 +285,129 @@ describe('the Mermaid script', () => {
     const plain = await open('plain.html');
     expect(await plain.page.locator('script[src*="mermaid"]').count()).toBe(0);
     await plain.page.close();
+  });
+
+  it('makes no request of any kind for a diagram, with no policy to stop it', async (ctx) => {
+    if (skip) return ctx.skip(skip);
+    hits.length = 0;
+    const { page, outside, errors } = await open(`${OPEN}vectors.html`);
+    const requests: string[] = [];
+    page.on('request', (r) => requests.push(r.url()));
+    await settled(page);
+    await page.waitForTimeout(500);
+    const state = await page.evaluate(() => ({
+      figures: [...document.querySelectorAll('figure.ak-mermaid')].map((f) => `${f.getAttribute('data-ak-asset')} ${f.getAttribute('data-ak-mermaid')}`),
+      config: typeof (window as unknown as { CONFIG?: unknown }).CONFIG,
+      config2: typeof (window as unknown as { CONFIG2?: unknown }).CONFIG2,
+      interactive: [...document.querySelectorAll('.ak-mermaid-diagram :is(a, form, input, button, img, image, video, audio, source, iframe, object, embed, use:not([href^="#"]))')].map((e) => e.outerHTML.slice(0, 80)),
+      ids: [...document.querySelectorAll('.ak-mermaid-diagram [id]')].map((e) => e.id).filter((id) => !id.startsWith('ak-mermaid-')),
+      text: [...document.querySelectorAll('.ak-mermaid-diagram')].map((d) => d.innerHTML).join(''),
+      styles: [...document.adoptedStyleSheets].flatMap((sh) => [...sh.cssRules].map((r) => r.cssText)).join('\n'),
+    }));
+    expect(state.figures).toEqual(['mermaid/labels drawn', 'mermaid/state drawn', 'mermaid/sequence drawn', 'mermaid/directive drawn', 'mermaid/shape failed']);
+    // The server saw the page and its three files (the script twice: page and renderer), nothing else.
+    expect(hits.filter((h) => !/^open\/(vectors\.html|_assets\/(site\.css|site\.js|mermaid\.js))$/.test(h))).toEqual([]);
+    // The browser did not even attempt anything else (an attempt blocked by a policy counts).
+    expect([...requests, ...outside].filter((u) => !/\/open\/(vectors\.html|_assets\/(site\.css|site\.js|mermaid\.js))$/.test(u))).toEqual([]);
+    expect(state.config).toBe('undefined');
+    expect(state.config2).toBe('undefined');
+    expect(state.interactive).toEqual([]);
+    expect(state.ids).toEqual([]);
+    expect(state.text).not.toMatch(/probe|other\.invalid|javascript|on[a-z]+=/i);
+    // Text formatting in labels survives.
+    expect(state.text).toContain('<b>bold</b> and <i>italic</i><br>second line');
+    expect(state.text).toContain('link');
+    expect(state.styles).not.toMatch(/url\(|image-set|probe|body\s*\{/i);
+    // Every adopted rule is scoped to a drawing.
+    for (const rule of state.styles.split('\n').filter((r) => r && !r.startsWith('@'))) expect(rule).toMatch(/^#ak-mermaid-/);
+    expect(errors).toEqual([]);
+    await page.close();
+  });
+
+  it('never changes what the host page sees, even when the script is loaded twice', async (ctx) => {
+    if (skip) return ctx.skip(skip);
+    const page = await browser!.newPage();
+    await page.addInitScript(() => {
+      const w = window as unknown as Record<string, unknown>;
+      const snapshot = () => [
+        Element.prototype.setAttribute,
+        Node.prototype.appendChild,
+        Node.prototype.insertBefore,
+        Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML')!.set,
+        Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')!.set,
+        CSSStyleDeclaration.prototype.setProperty,
+        Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'cssText')!.set,
+      ];
+      const original = snapshot();
+      w.__changed = [];
+      const check = () => {
+        snapshot().forEach((f, i) => {
+          if (f !== original[i]) (w.__changed as number[]).push(i);
+        });
+        try {
+          new Image().src = 'data:,';
+        } catch {
+          (w.__changed as number[]).push(99);
+        }
+      };
+      // The host's own code, running all through the renders.
+      setInterval(check, 0);
+      w.__check = check;
+    });
+    await page.goto(`${base}${OPEN}index.html`);
+    await settled(page);
+    // A second copy of the script, as a client-side navigation might add.
+    await page.evaluate((src) => {
+      const s = document.createElement('script');
+      s.src = src;
+      document.head.append(s);
+    }, `${base}${OPEN}_assets/mermaid.js`);
+    await page.evaluate(() => {
+      const fig = document.createElement('figure');
+      fig.className = 'ak-figure ak-mermaid';
+      const pre = document.createElement('pre');
+      pre.className = 'ak-mermaid-source';
+      pre.textContent = 'flowchart LR\n  x --> y';
+      fig.append(pre);
+      document.querySelector('.ak-content')!.append(fig);
+    });
+    await page.waitForFunction(() => document.querySelectorAll('figure.ak-mermaid[data-ak-mermaid]').length === 5);
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await page.waitForTimeout(800);
+    const result = await page.evaluate(() => {
+      (window as unknown as { __check: () => void }).__check();
+      return {
+        changed: (window as unknown as { __changed: number[] }).__changed,
+        frames: document.querySelectorAll('iframe').length,
+        drawings: [...document.querySelectorAll('figure.ak-mermaid')].map((f) => f.querySelectorAll('.ak-mermaid-diagram').length),
+      };
+    });
+    expect(result.changed).toEqual([]);
+    expect(result.frames).toBe(1);
+    expect(result.drawings).toEqual([1, 0, 1, 0, 1]);
+    await page.close();
+  });
+
+  it('a hostile SVG diagram leaves the rest of the page in place', async (ctx) => {
+    if (skip) return ctx.skip(skip);
+    const page = await browser!.newPage();
+    await page.goto(`${base}${OPEN}svg.html`);
+    const after = await page.evaluate(() => {
+      const p = [...document.querySelectorAll('p')].find((x) => x.textContent === 'After the diagram.');
+      const h = document.querySelector('h2');
+      return {
+        found: Boolean(p),
+        insideSvg: Boolean(p?.closest('svg')),
+        height: p ? p.getBoundingClientRect().height : 0,
+        colour: p ? getComputedStyle(p).color : '',
+        heading: h ? h.getBoundingClientRect().height : 0,
+        nav: document.querySelector('nav.site-nav')?.closest('svg') ? 'swallowed' : 'ok',
+      };
+    });
+    expect(after).toMatchObject({ found: true, insideSvg: false, nav: 'ok' });
+    expect(after.height).toBeGreaterThan(0);
+    expect(after.heading).toBeGreaterThan(0);
+    expect(after.colour).not.toBe('rgb(255, 0, 0)');
+    await page.close();
   });
 });

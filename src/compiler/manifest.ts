@@ -73,7 +73,7 @@ export function parseManifest(text: string, diags: Diagnostics): Manifest {
     const line = (key: string) => at('project', key) ?? at('project');
 
     if (typeof p.slug !== 'string' || !SLUG.test(p.slug)) {
-      diags.error('manifest.slug', 'project.slug is required: lower-case words joined by hyphens, e.g. "marionette-fpv"', file, line('slug'));
+      diags.error('manifest.slug', 'project.slug is required: lower-case words joined by hyphens, e.g. "my-project"', file, line('slug'));
     } else manifest.project.slug = p.slug;
 
     for (const key of ['name', 'description'] as const) {
