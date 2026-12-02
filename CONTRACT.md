@@ -4,7 +4,7 @@ This file is the interface between two codebases built in parallel:
 
 - **docs-kit** (`Arksaw/arksaw-docs-kit`, package `@arksaw/docs-kit`, binary `arksaw-docs`): the
   compiler, CLI and shared GitHub action.
-- **arksaw-site** (`Arksaw/arksaw-site`): receives published bundles, compiles them with docs-kit
+- **arksaw-site** (`Arksaw/arksaw-docs`; the app is still named arksaw-site): receives published bundles, compiles them with docs-kit
   as a library, stores builds, serves pages and media.
 
 Anything not specified here is the owning side's decision. If something here turns out to be
@@ -21,6 +21,8 @@ the exact difference.
    build live. A failed build never replaces the live one.
 4. Large media (video) is never in the repo or bundle. `arksaw-docs media push <file>` uploads it
    from a developer machine and writes a pointer file that is committed.
+5. Every media item has a slug, unique per project and kind. The site keeps each item's versions
+   as it changes from one live build to the next (section 8).
 
 ## 2. Project source layout
 
@@ -30,7 +32,8 @@ docs/                     # folder name configurable in the manifest
   index.md                # project docs home
   _section.yaml           # optional at any folder level
   <section>/index.md, *.md, images/..., media/*.ref
-  diagrams/*.svg
+  diagrams/*.svg, diagrams/*.mmd
+  api/openapi.yaml
 updates/                  # folder name configurable
   YYYY-MM-DD-<slug>.md
 ```
@@ -76,6 +79,48 @@ filename: ft-001-video-lock.mp4
 Pages reference the plain path (`media/ft-001-video-lock.mp4`). The compiler resolves a path that
 has no file but has a `.ref` to the pointer.
 
+### Media kinds
+
+| Kind | Source | Written in a page as | Rendered |
+|---|---|---|---|
+| `image` | `.jpg .jpeg .png .gif .webp .avif`, or a pointer | `![alt](path "caption")` | by the host, from its renditions |
+| `video` | `.mp4 .m4v .webm .mov`, normally a pointer | `::video{src alt caption}` | by the host |
+| `diagram` | `.svg` | `![alt](path.svg "caption")` | sanitised and inlined by the compiler |
+| `mermaid` | `.mmd`, or a fenced block | `![alt](path.mmd "caption")`, or a fenced block (below) | in the browser, by the host |
+| `openapi` | `.yaml .yml .json` holding an OpenAPI 3.0 or 3.1 document | `::openapi{src="api/openapi.yaml"}` | to static HTML by the compiler |
+
+A Mermaid diagram written in the page is a fenced block whose info string carries its id:
+
+````markdown
+```mermaid {id="sync-flow" alt="How a sync runs" caption="One sync, start to finish"}
+flowchart LR
+  bank --> api
+```
+````
+
+`id` is required on a fenced block, because the block has no file name to take a slug from.
+`alt` and `caption` are optional, as for images.
+
+`::openapi` takes `src` (required) and `caption` (optional). The compiler reads only the one
+file: `$ref`s inside the document (`#/…`) are followed, references to other files or URLs are
+an error. Swagger 2.0 documents are an error that says to convert to OpenAPI 3.
+
+### Asset slugs
+
+Every asset has a slug: the file name without its extension, lower-cased, with each run of
+characters outside `[a-z0-9]` replaced by one hyphen and leading and trailing hyphens removed
+(`Payoff Chart.png` is `payoff-chart`). A pointer file uses the name of the file it stands for.
+A fenced Mermaid block uses its `id`, which must already be in that form.
+
+Within one project, a slug is unique per kind. Two different source files of the same kind with
+the same slug are an error (`asset.slug.duplicate`, reported on both files); so is a name that
+gives an empty slug (`asset.slug.invalid`). The same file referenced from several pages is one
+asset with several usages. An image and a diagram may share a slug.
+
+The slug is the item's identity over time: change the file's content and keep its name, and the
+site records a new version of the same item. Moving a file to another folder keeps the slug;
+renaming it makes a new item.
+
 ## 3. Library API (docs-kit exports, arksaw-site imports)
 
 docs-kit must be loadable from a CommonJS NestJS app (`require('@arksaw/docs-kit')`) and from ESM,
@@ -85,14 +130,16 @@ with type declarations.
 export function compileProject(root: string, options?: CompileOptions): Promise<Build>;
 export function renderHtml(html: string, resolver: Resolver): string;
 export const contentCss: string;          // CSS for article content and components
-export const FORMAT_VERSION: 1;
+export const FORMAT_VERSION: 2;           // of Build; the manifest's `arksaw: 1` is unchanged
+export function sanitizeSvg(source: string): string;   // the standalone, safe form of a diagram
+export const clientAssets: { mermaid: string };        // absolute path of a browser script, section 4
 
 export interface CompileOptions {
   includeDrafts?: boolean;                // default false
 }
 
 export interface Build {
-  formatVersion: 1;
+  formatVersion: 2;
   ok: boolean;                            // true when there is no error-severity diagnostic
   manifest: Manifest;                     // parsed arksaw.yaml (see section 2)
   pages: DocPage[];
@@ -111,9 +158,13 @@ export interface DocPage {
   title: string;
   summary: string;
   html: string;                           // placeholder HTML, see section 4
-  headings: Heading[];                    // h2-h4, for the on-page contents
+  headings: Heading[];                    // h2-h4, for the on-page contents; an OpenAPI
+                                          // reference adds its tags and operations
   frontMatter: Record<string, unknown>;
+  features: PageFeature[];                // what the host must load for this page
 }
+
+export type PageFeature = 'mermaid';
 
 export interface Heading { level: 2 | 3 | 4; id: string; text: string }
 
@@ -135,16 +186,25 @@ export interface Update {
   tags: string[];
   html: string;                           // placeholder HTML
   headings: Heading[];
+  features: PageFeature[];
 }
 
+export type AssetKind = 'image' | 'video' | 'diagram' | 'mermaid' | 'openapi';
+
 export interface AssetRef {
-  sha256: string;                         // identity of the asset everywhere in the contract
-  kind: 'image' | 'video';
-  mimeType: string;
+  sha256: string;                         // identity of this content everywhere in the contract:
+                                          // of the original file, or of `content` as UTF-8
+  kind: AssetKind;
+  slug: string;                           // identity of the item over time, unique per kind
+  mimeType: string;                       // image/svg+xml, text/vnd.mermaid, application/yaml,
+                                          // application/json for the new kinds
   bytes: number;
-  sourcePath: string;                     // path a page would reference, relative to project root
-  inBundle: boolean;                      // true: the file is at sourcePath. false: pointer only
-  assetId?: string;                       // set when inBundle is false (from the .ref file)
+  sourcePath: string;                     // path a page would reference, relative to project root;
+                                          // for a fenced Mermaid block, the page's own sourcePath
+  inBundle: boolean;                      // true: the file is at sourcePath. false: a pointer, or
+                                          // a fenced block (then `content` is set)
+  assetId?: string;                       // set for a pointer (from the .ref file)
+  content?: string;                       // mermaid only: the diagram source
   usages: AssetUsage[];                   // every place the asset is shown, in build order
 }
 
@@ -154,6 +214,7 @@ export interface AssetUsage {
   in: 'page' | 'update';
   path: string;                           // DocPage.path when in is "page", Update.slug when "update"
   alt: string;                            // plain text, "" when the source gives none
+                                          // (always "" for openapi)
   caption: string;                        // plain text, "" when the source gives none
   index: number;                          // 0-based position among the media in that page or update
 }
@@ -196,10 +257,30 @@ export interface ResolvedMedia {
 ```
 
 `renderHtml` produces the final figure, image and video markup, so the site and the local preview
-render identically. A `null` from `media` renders a visible "missing media" marker. SVG diagrams
-are sanitised and inlined by the compiler and are not assets. Everything in `html` other than the
-placeholders is final and already safe to serve: no scripts, no event handlers, no raw HTML from
-the source.
+render identically. A `null` from `media` renders a visible "missing media" marker. Everything in
+`html` other than the placeholders is final and already safe to serve: no scripts, no event
+handlers, no raw HTML from the source.
+
+The resolver is asked only about images and videos. The other three kinds are final in `html`:
+
+- **Diagrams** are sanitised and inlined by the compiler, as before. They are now also assets: the
+  host stores the file and publishes `sanitizeSvg(original)` as its public form, never the
+  original.
+- **Mermaid** is emitted as
+  `<figure class="ak-figure ak-mermaid"><pre class="ak-mermaid-source">…escaped source…</pre>
+  <figcaption>…</figcaption></figure>`. A page that has one lists `mermaid` in `features`. For
+  such a page the host serves `clientAssets.mermaid` from its own origin and includes it as a
+  script. The script is self-contained (it carries a pinned Mermaid), replaces each source block
+  with the drawing, runs Mermaid in its strict security mode, takes its colours from the `--ak-*`
+  properties and redraws when the theme changes. Without scripts the reader sees the source. The
+  host's content security policy must let that script run and let Mermaid style its own output.
+- **OpenAPI** references are static HTML: one `h2` per tag, one `h3` per operation (method, path,
+  summary), then parameters, request body, responses and schemas, with examples as code blocks.
+  There is no request console. A document that does not parse or validate is an error
+  (`openapi.invalid`, `openapi.version`, `openapi.ref.unresolved`).
+
+Every figure the compiler emits for an asset carries `data-ak-asset="<kind>/<slug>"`, so the host
+can link it to the item's history.
 
 ### Styling
 
@@ -286,3 +367,32 @@ Chunks are at most 8 MB so they pass through the ingress.
 - Project docs: `/projects/<project-slug>/docs/<DocPage.path>`; the docs home is
   `/projects/<project-slug>/docs`.
 - Updates are notes; the site decides their permalink and passes it through `Resolver.update`.
+- A project's media: `/projects/<project-slug>/media`; one item and its history:
+  `/projects/<project-slug>/media/<kind>/<asset-slug>`.
+
+## 8. Media items and history (arksaw-site)
+
+The site keeps one **item** per project, kind and slug, and a list of **versions** under it.
+
+- When a build goes live, each of its assets is compared with the item's current version. A
+  different `sha256` adds a version; the same one adds nothing. A new slug creates the item.
+- A version records: `sha256`, the build and its commit, the time it went live, and the alt text
+  and caption of its usages in that build.
+- An item whose slug is absent from the live build is kept and marked removed. It returns to
+  current if a later build uses the slug again.
+- Versions of images, diagrams, Mermaid sources and OpenAPI documents are kept indefinitely,
+  with their renditions. For videos only the current version keeps its file; older versions keep
+  their record and poster.
+- History starts with the first build published after this ships. Assets from earlier builds
+  become version 1 of their items.
+
+Public read API, no authentication, live builds only:
+
+- `GET /api/v1/projects/:slug/media` → `{ project, items }`. Each item has `kind`, `slug`,
+  `versions` (a count), `removed`, and the current version's fields.
+- `GET /api/v1/projects/:slug/media/:kind/:assetSlug` → the item with `versions`, newest first.
+  Each version has `sha256`, `commit`, `publishedAt`, `usages` (`in`, `path`, `alt`, `caption`),
+  and how to show it: `src` and `sources` for an image, `src` for a diagram (the sanitised SVG),
+  `poster` and, when kept, `src` for a video, `content` for Mermaid, `src` for an OpenAPI
+  document.
+- `GET /api/v1/projects/:slug/media/:id` (by asset id) stays as it is.
