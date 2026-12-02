@@ -27,6 +27,7 @@ Review the changed files (`git diff --name-only origin/main...HEAD -- arksaw.yam
 10. **New pages are in the right section** and have `nav_order` where the section is ordered.
 11. **Explanations are shown, not only told.** A page on how something works or how to use it has a screenshot, a diagram or a worked example beside the text; calculations and rules have a worked example and their edge cases; command-line output is text, not an image.
 12. **Screenshots are safe and repeatable**: demo data only (no real personal, customer or financial data, credentials or internal hostnames), captured by a script in the repository, one consistent viewport and theme.
+13. **Nothing internal is published.** Read the text, code blocks, pasted output, diagrams and screenshots for: secrets, tokens and `.env` values; private IP addresses, internal hostnames, cluster, node and registry names; names of or links to private repositories, internal wikis, tickets and chat; real emails, people and customer data. Any one of these is a blocking finding, even in a private repository, because the published site is public.
 
 ## Report
 

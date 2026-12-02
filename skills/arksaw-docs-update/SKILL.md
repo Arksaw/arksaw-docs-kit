@@ -42,6 +42,10 @@ The handover is described in [Trainer handover](../docs/flight-tests/ft-005-trai
 - `draft: true` while it is not ready; drafts are not published.
 - One `# Title`. Updates must have one.
 
+## Updates are public
+
+The same rule as docs pages: no secrets or `.env` values, no internal IP addresses, hostnames or infrastructure names, no names of or links to private repositories and internal tools, no real personal or customer data. See "Everything here is public" in the `arksaw-docs-write` skill.
+
 ## Links and media
 
 - Link into the docs by relative path from the updates folder: `../docs/<section>/<page>.md#heading`. Link to the most specific heading.
