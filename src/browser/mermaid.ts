@@ -4,14 +4,15 @@
 // pages whose features include "mermaid".
 //
 // In the host page it finds each <pre class="ak-mermaid-source"> in a <figure class="ak-mermaid">,
-// has it drawn in a hidden srcdoc frame (renderer.ts: Mermaid runs there, in strict mode, under a
-// policy that blocks every load), rebuilds the drawing from allowlists (sanitize.ts) and shows it
+// has it drawn in a hidden, sandboxed srcdoc frame (renderer.ts: Mermaid runs there, in strict
+// mode, in an opaque origin, under a policy that blocks every load; source goes in and markup
+// comes out over a MessageChannel), rebuilds the drawing from allowlists (sanitize.ts) and shows it
 // in place of the source. The host page's own objects are never changed. On failure the source
 // stays visible with a short error. Colours come from the --ak-* custom properties, and drawings
 // are redrawn when the theme changes. Figures added later are drawn too; window.arksawMermaid.run()
 // forces a pass.
 
-import { RENDERER, startRenderer, type Renderer } from './renderer';
+import { INIT, startRenderer, type Renderer, type RenderReply } from './renderer';
 import { cleanDrawing } from './sanitize';
 import { themeFor } from './theme';
 
@@ -48,10 +49,14 @@ function startHost(scriptUrl: string): void {
   let queue: Promise<void> = Promise.resolve();
   let renderer: Promise<Renderer> | null = null;
 
+  /** Longest drawing accepted back from the frame. */
+  const MAX_MARKUP = 20_000_000;
   const getRenderer = (): Promise<Renderer> => {
     renderer ??= new Promise<Renderer>((resolve, reject) => {
       const url = new URL(scriptUrl, document.baseURI);
       const frame = document.createElement('iframe');
+      // An opaque origin: scripts run, but nothing in the frame can reach this page.
+      frame.setAttribute('sandbox', 'allow-scripts');
       frame.setAttribute('aria-hidden', 'true');
       frame.setAttribute('tabindex', '-1');
       frame.title = 'Mermaid renderer';
@@ -61,9 +66,43 @@ function startHost(scriptUrl: string): void {
       const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
       frame.srcdoc = `<!doctype html><html data-ak-mermaid-renderer><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${attr(policy)}"><script src="${attr(url.href)}"></script></head><body></body></html>`;
       frame.addEventListener('load', () => {
-        const r = (frame.contentWindow as unknown as Record<symbol, Renderer> | null)?.[RENDERER];
-        if (r) resolve(r);
-        else reject(new Error('the Mermaid renderer did not start'));
+        const target = frame.contentWindow;
+        if (!target) return reject(new Error('the Mermaid renderer did not start'));
+        const channel = new MessageChannel();
+        // The frame loads this script as a cross-origin, no-cors request (its origin is opaque).
+        // If it never answers, say why instead of waiting forever.
+        const timer = setTimeout(() => {
+          reject(new Error(`the renderer could not load ${url.pathname}; it must be served without Cross-Origin-Resource-Policy: same-origin or same-site`));
+        }, 15_000);
+        const pending = new Map<number, { resolve: (r: { svg: string; css: string }) => void; reject: (e: Error) => void }>();
+        let next = 0;
+        // Everything that comes back is treated as hostile: checked here, rebuilt in sanitize.ts.
+        channel.port1.onmessage = (event) => {
+          if ((event.data as { ready?: unknown } | null)?.ready === true) {
+            clearTimeout(timer);
+            resolve(client);
+            return;
+          }
+          const reply = event.data as Partial<RenderReply> | null;
+          const waiting = reply && typeof reply.request === 'number' ? pending.get(reply.request) : undefined;
+          if (!waiting) return;
+          pending.delete(reply!.request!);
+          if (reply!.ok === true && typeof reply!.svg === 'string' && typeof reply!.css === 'string' && reply!.svg.length + reply!.css.length <= MAX_MARKUP) {
+            waiting.resolve({ svg: reply!.svg, css: reply!.css });
+          } else {
+            const message = reply!.ok === false && typeof reply!.message === 'string' ? reply!.message.slice(0, 500) : 'the renderer sent nothing usable';
+            waiting.reject(new Error(message));
+          }
+        };
+        const client: Renderer = {
+          render: (id, source, themeVariables, font) =>
+            new Promise((ok, fail) => {
+              const request = ++next;
+              pending.set(request, { resolve: ok, reject: fail });
+              channel.port1.postMessage({ request, id, source, themeVariables, font });
+            }),
+        };
+        target.postMessage({ type: INIT }, '*', [channel.port2]);
       }, { once: true });
       (document.body ?? document.documentElement).appendChild(frame);
     });

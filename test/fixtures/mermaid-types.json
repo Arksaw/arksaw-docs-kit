@@ -1,0 +1,234 @@
+{
+  "flowchart": {
+    "source": "flowchart LR\n  A[Start] --> B{Choose}\n  B -->|yes| C[(Store)]\n  B -->|no| D((End))\n  subgraph G [Group]\n    C\n  end\n  classDef hot fill:#f96,stroke:#333,stroke-width:4px,color:#000,font-weight:bold,stroke-dasharray:5 5\n  class D hot\n  style A fill:#bbf,stroke:#f66,stroke-width:2px,color:#fff,stroke-dasharray: 5 5\n  linkStyle 0 stroke:#ff3,stroke-width:4px\n  A e1@==> D\n  e1@{ animate: true }",
+    "text": [
+      "Start",
+      "Choose",
+      "Store",
+      "End",
+      "Group"
+    ],
+    "shapes": 12
+  },
+  "sequence": {
+    "source": "sequenceDiagram\n  autonumber\n  participant A as Alice\n  actor B as Bob\n  A->>B: Hello\n  activate B\n  B-->>A: Hi\n  deactivate B\n  Note over A,B: Notes\n  loop Every minute\n    A->>B: ping\n  end\n  alt ok\n    B->>A: pong\n  else fail\n    B-xA: no\n  end\n  rect rgb(200, 220, 255)\n    A->>B: inside\n  end",
+    "text": [
+      "Alice",
+      "Bob",
+      "Hello",
+      "ping",
+      "Every minute"
+    ],
+    "shapes": 25
+  },
+  "class": {
+    "source": "classDiagram\n  class Animal {\n    +int age\n    +eat() void\n  }\n  Animal <|-- Duck\n  Duck : +swim()\n  class Duck:::hot\n  classDef hot fill:#f96\n  style Animal fill:#f9f,stroke:#333,stroke-width:4px\n  note for Duck \"can fly\"",
+    "text": [
+      "Animal",
+      "+int age",
+      "Duck",
+      "+swim()",
+      "can fly"
+    ],
+    "shapes": 15
+  },
+  "state": {
+    "source": "stateDiagram-v2\n  [*] --> Still\n  Still --> Moving : push\n  state Moving {\n    [*] --> Slow\n    Slow --> Fast\n  }\n  state choice <<choice>>\n  Moving --> choice\n  choice --> [*]\n  classDef warm fill:#f96,color:white,font-style:italic\n  class Still warm\n  note right of Still : a note",
+    "text": [
+      "Still",
+      "Moving",
+      "Slow",
+      "Fast",
+      "a note"
+    ],
+    "shapes": 14
+  },
+  "er": {
+    "source": "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE : contains\n  CUSTOMER {\n    string name PK\n    int age\n  }",
+    "text": [
+      "CUSTOMER",
+      "ORDER",
+      "places",
+      "name",
+      "PK"
+    ],
+    "shapes": 15
+  },
+  "gantt": {
+    "source": "gantt\n  title Plan\n  dateFormat YYYY-MM-DD\n  section Build\n  Design :done, a1, 2026-01-01, 10d\n  Code :active, a2, after a1, 20d\n  Test :crit, a3, after a2, 5d\n  Ship :milestone, after a3, 0d",
+    "text": [
+      "2026-01-01"
+    ],
+    "shapes": 14
+  },
+  "pie": {
+    "source": "pie showData title Pets\n  \"Dogs\" : 386\n  \"Cats\" : 85\n  \"Rats\" : 15",
+    "text": [
+      "Pets",
+      "Dogs",
+      "79%"
+    ],
+    "shapes": 5
+  },
+  "mindmap": {
+    "source": "mindmap\n  root((Docs))\n    Kit\n      Compiler\n      CLI\n    Site[Site]\n      ::icon(fa fa-book)\n      Pages",
+    "text": [
+      "Docs",
+      "Kit",
+      "Compiler",
+      "Pages"
+    ],
+    "shapes": 12
+  },
+  "gitgraph": {
+    "source": "gitGraph\n  commit id: \"one\"\n  branch dev\n  commit id: \"two\" tag: \"v1\"\n  checkout main\n  merge dev\n  commit type: HIGHLIGHT",
+    "text": [
+      "main",
+      "dev",
+      "v1"
+    ],
+    "shapes": 9
+  },
+  "journey": {
+    "source": "journey\n  title My working day\n  section Go to work\n    Make tea: 5: Me\n    Go upstairs: 3: Me\n  section Go home\n    Go downstairs: 5: Me, Cat",
+    "text": [
+      "My working day",
+      "Go to work",
+      "Make tea",
+      "Go upstairs",
+      "Go downstairs",
+      "Cat"
+    ],
+    "shapes": 14
+  },
+  "timeline": {
+    "source": "timeline\n  title History\n  section Early\n    2025 : kit : site\n  section Late\n    2026 : format 2",
+    "text": [
+      "History",
+      "2025",
+      "kit",
+      "format 2"
+    ],
+    "shapes": 9
+  },
+  "architecture": {
+    "source": "architecture-beta\n  group api(cloud)[API]\n  service db(database)[Database] in api\n  service disk1(disk)[Storage] in api\n  service server(server)[Server] in api\n  service net(internet)[Internet]\n  db:L -- R:server\n  disk1:T -- B:server\n  net:R --> L:server",
+    "text": [
+      "Database",
+      "Storage",
+      "Server",
+      "Internet",
+      "API"
+    ],
+    "shapes": 40
+  },
+  "block": {
+    "source": "block-beta\n  columns 3\n  a[\"A\"] b:2 c\n  d((\"D\")) e f\n  a --> d\n  style a fill:#969,stroke:#333,stroke-width:4px",
+    "text": [
+      "A",
+      "D"
+    ],
+    "shapes": 10
+  },
+  "quadrant": {
+    "source": "quadrantChart\n  title Reach\n  x-axis Low --> High\n  y-axis Low --> High\n  quadrant-1 Expand\n  quadrant-2 Promote\n  quadrant-3 Re-evaluate\n  quadrant-4 Improve\n  Campaign A: [0.3, 0.6]\n  Campaign B: [0.45, 0.23]",
+    "text": [
+      "Reach",
+      "Expand",
+      "Campaign A"
+    ],
+    "shapes": 6
+  },
+  "xychart": {
+    "source": "xychart-beta\n  title Sales\n  x-axis [jan, feb, mar]\n  y-axis Revenue 0 --> 100\n  bar [50, 60, 75]\n  line [40, 65, 70]",
+    "text": [
+      "Sales",
+      "jan",
+      "Revenue"
+    ],
+    "shapes": 10
+  },
+  "sankey": {
+    "source": "sankey-beta\n  Agricultural waste,Bio-conversion,124.7\n  Bio-conversion,Liquid,0.6\n  Bio-conversion,Losses,26.8",
+    "text": [
+      "Agricultural waste",
+      "Losses"
+    ],
+    "shapes": 4
+  },
+  "requirement": {
+    "source": "requirementDiagram\n  requirement test_req {\n    id: 1\n    text: the test text.\n    risk: high\n    verifymethod: test\n  }\n  element test_entity {\n    type: simulation\n  }\n  test_entity - satisfies -> test_req",
+    "text": [
+      "test_req",
+      "test_entity",
+      "satisfies"
+    ],
+    "shapes": 6
+  },
+  "c4": {
+    "source": "C4Context\n  title System Context\n  Person(customer, \"Customer\", \"A customer\")\n  System(bank, \"Bank\", \"The bank\")\n  Rel(customer, bank, \"Uses\")",
+    "text": [
+      "Customer",
+      "Bank",
+      "Uses"
+    ],
+    "shapes": 10
+  },
+  "packet": {
+    "source": "packet-beta\n  0-15: \"Source Port\"\n  16-31: \"Destination Port\"\n  32-63: \"Sequence Number\"",
+    "text": [
+      "Source Port",
+      "Sequence Number"
+    ],
+    "shapes": 3
+  },
+  "kanban": {
+    "source": "kanban\n  todo[Todo]\n    t1[Write docs]\n  done[Done]\n    t2[Ship kit]",
+    "text": [
+      "Todo",
+      "Write docs",
+      "Ship kit"
+    ],
+    "shapes": 5
+  },
+  "radar": {
+    "source": "radar-beta\n  axis A, B, C\n  curve c1{1, 2, 3}\n  curve c2{3, 2, 1}",
+    "text": [
+      "c1",
+      "c2"
+    ],
+    "shapes": 6
+  },
+  "treemap": {
+    "source": "treemap-beta\n\"Section 1\"\n    \"Leaf 1.1\": 12\n    \"Leaf 1.2\": 7\n\"Section 2\"\n    \"Leaf 2.1\": 4",
+    "text": [
+      "Section 1",
+      "Leaf 1.1",
+      "Leaf 2.1"
+    ],
+    "shapes": 7
+  },
+  "math": {
+    "source": "flowchart LR\n  A[\"$$x^2 + \\frac{1}{2}$$\"] --> B[\"$$\\sqrt{y}$$\"]",
+    "text": [
+      "x2+12"
+    ],
+    "shapes": 5
+  },
+  "venn": {
+    "source": "venn-beta\n  set A\n  set B\n  union A,B",
+    "text": [
+      "A",
+      "B"
+    ],
+    "shapes": 2
+  },
+  "ishikawa": {
+    "source": "ishikawa-beta\n  Problem\n    Cause",
+    "text": [
+      "Problem",
+      "Cause"
+    ],
+    "shapes": 3
+  }
+}

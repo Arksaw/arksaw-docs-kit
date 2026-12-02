@@ -3,7 +3,9 @@
 // It must draw every figure with no policy violation, follow the theme both ways, survive
 // hostile sources and leave a failed source readable.
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { build as esbuild } from 'esbuild';
 import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -60,6 +62,39 @@ const VECTORS = [
   '',
 ].join('\n');
 
+/** Every diagram type the kit supports, with text each drawing must show and a minimum of shapes. */
+const TYPES = JSON.parse(readFileSync(path.join(__dirname, '../fixtures/mermaid-types.json'), 'utf8')) as Record<string, { source: string; text: string[]; shapes: number }>;
+const TYPES_PAGE = `# Types\n\n${Object.entries(TYPES)
+  .map(([name, t]) => `\`\`\`mermaid {id="type-${name}" alt="${name}"}\n${t.source}\n\`\`\``)
+  .join('\n\n')}\n`;
+
+/** CSS that indirects through custom properties and escapes (second security review, N1). */
+const INDIRECT = [
+  '# Indirect',
+  '```mermaid {id="class-style" alt="x"}',
+  'classDiagram',
+  '  class A',
+  '  style A fill:#f9f,--x:u\\72l(/probe/classvar),background-image:var(--x)',
+  '```',
+  '```mermaid {id="class-def" alt="x"}',
+  'classDiagram',
+  '  class A:::evil',
+  '  classDef evil fill:#f9f,--x:u\\72l(/probe/classdef),background-image:var(--x)',
+  '```',
+  '```mermaid {id="state-def" alt="x"}',
+  'stateDiagram-v2',
+  '  classDef evil fill:#f9f,--x:u\\72l(/probe/statedef),background-image:var(--x)',
+  '  S1 --> S2',
+  '  class S1 evil',
+  '```',
+  '```mermaid {id="external" alt="x"}',
+  'classDiagram',
+  '  class A',
+  '  style A fill:#f9f,--x:u\\72l(http\\3a //other.invalid\\3a 8080/x),background-image:var(--x)',
+  '```',
+  '',
+].join('\n');
+
 const FILES = {
   'arksaw.yaml': MANIFEST,
   'docs/index.md': `# Home
@@ -83,6 +118,8 @@ flowchart LR
 `,
   'docs/plain.md': '# Plain\n\nNo diagrams.\n',
   'docs/vectors.md': VECTORS,
+  'docs/types.md': TYPES_PAGE,
+  'docs/indirect.md': INDIRECT,
   'docs/svg.md': '# Svg\n\n![Hostile](hostile.svg "Hostile")\n\nAfter the diagram.\n\n## Still here\n',
   'docs/hostile.svg': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><title><g/></title><desc><path d="M0"/></desc><style>p { color: red }</style><rect width="10" height="10"/></svg>',
   'docs/hand.mmd': 'sequenceDiagram\n  A->>B: hello\n  B-->>A: hi\n',
@@ -116,13 +153,16 @@ beforeAll(async () => {
       hits.push(p);
       const open = p.startsWith(OPEN);
       if (open) p = p.slice(OPEN.length);
+      // Pages under /corp/: scripts sent with Cross-Origin-Resource-Policy: same-origin.
+      const corp = p.startsWith('corp/');
+      if (corp) p = p.slice('corp/'.length);
       if (p === '') p = 'index.html';
       const entry = site.files.get(p);
       if (!entry) return res.writeHead(404).end();
       let body: string | Buffer = entry.kind === 'text' ? entry.body : await readFile(entry.file);
       // The preview's one inline script (theme boot) is the preview's, not the host's.
       if (p.endsWith('.html')) body = String(body).replace(/<script>[\s\S]*?<\/script>/g, '');
-      res.writeHead(200, { 'Content-Type': entry.type, ...(open ? {} : { 'Content-Security-Policy': CSP }) }).end(body);
+      res.writeHead(200, { 'Content-Type': entry.type, ...(open ? {} : { 'Content-Security-Policy': CSP }), ...(corp && p.endsWith('.js') ? { 'Cross-Origin-Resource-Policy': 'same-origin' } : {}) }).end(body);
     })();
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -171,7 +211,7 @@ const settled = (page: Page) =>
 /** Fill of the first flowchart node, as the browser paints it. */
 const nodeFill = (page: Page) =>
   page.evaluate(() => {
-    const shape = document.querySelector('[data-ak-asset="mermaid/flow"] .ak-mermaid-diagram .node rect, [data-ak-asset="mermaid/flow"] .ak-mermaid-diagram .node polygon');
+    const shape = document.querySelector('[data-ak-asset="mermaid/flow"] .ak-mermaid-diagram .akm-node rect, [data-ak-asset="mermaid/flow"] .ak-mermaid-diagram .akm-node polygon');
     return shape ? getComputedStyle(shape).fill : null;
   });
 
@@ -236,13 +276,13 @@ describe('the Mermaid script', () => {
     // The host's toggle wins over the system setting, in both directions.
     await light.page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
     await light.page.waitForFunction((before) => {
-      const s = document.querySelector('[data-ak-asset="mermaid/flow"] .node rect, [data-ak-asset="mermaid/flow"] .node polygon');
+      const s = document.querySelector('[data-ak-asset="mermaid/flow"] .akm-node rect, [data-ak-asset="mermaid/flow"] .akm-node polygon');
       return s && getComputedStyle(s).fill !== before;
     }, lightFill);
     expect(await nodeFill(light.page)).toBe(darkFill);
     await dark.page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
     await dark.page.waitForFunction((before) => {
-      const s = document.querySelector('[data-ak-asset="mermaid/flow"] .node rect, [data-ak-asset="mermaid/flow"] .node polygon');
+      const s = document.querySelector('[data-ak-asset="mermaid/flow"] .akm-node rect, [data-ak-asset="mermaid/flow"] .akm-node polygon');
       return s && getComputedStyle(s).fill !== before;
     }, darkFill);
     expect(await nodeFill(dark.page)).toBe(lightFill);
@@ -250,12 +290,12 @@ describe('the Mermaid script', () => {
     // The system setting changing while the page is open.
     await light.page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
     await light.page.waitForFunction((want) => {
-      const s = document.querySelector('[data-ak-asset="mermaid/flow"] .node rect, [data-ak-asset="mermaid/flow"] .node polygon');
+      const s = document.querySelector('[data-ak-asset="mermaid/flow"] .akm-node rect, [data-ak-asset="mermaid/flow"] .akm-node polygon');
       return s && getComputedStyle(s).fill === want;
     }, lightFill);
     await light.page.emulateMedia({ colorScheme: 'dark' });
     await light.page.waitForFunction((want) => {
-      const s = document.querySelector('[data-ak-asset="mermaid/flow"] .node rect, [data-ak-asset="mermaid/flow"] .node polygon');
+      const s = document.querySelector('[data-ak-asset="mermaid/flow"] .akm-node rect, [data-ak-asset="mermaid/flow"] .akm-node polygon');
       return s && getComputedStyle(s).fill === want;
     }, darkFill);
     expect(await light.violations()).toEqual([]);
@@ -408,6 +448,113 @@ describe('the Mermaid script', () => {
     expect(after.height).toBeGreaterThan(0);
     expect(after.heading).toBeGreaterThan(0);
     expect(after.colour).not.toBe('rgb(255, 0, 0)');
+    await page.close();
+  });
+
+  it('draws every supported diagram type with its text and shapes', async (ctx) => {
+    if (skip) return ctx.skip(skip);
+    const { page, violations, errors } = await open('types.html');
+    await settled(page);
+    const drawn = await page.evaluate(() =>
+      Object.fromEntries(
+        [...document.querySelectorAll('figure.ak-mermaid')].map((f) => {
+          const svg = f.querySelector('.ak-mermaid-diagram svg');
+          return [
+            f.getAttribute('data-ak-asset')!.replace('mermaid/type-', ''),
+            {
+              state: f.getAttribute('data-ak-mermaid'),
+              text: svg ? svg.textContent!.replace(/\s+/g, ' ') : '',
+              shapes: svg ? svg.querySelectorAll('path, rect, circle, ellipse, polygon, line, polyline').length : 0,
+            },
+          ];
+        }),
+      ),
+    );
+    for (const [name, want] of Object.entries(TYPES)) {
+      const got = drawn[name]!;
+      expect(got.state, name).toBe('drawn');
+      for (const text of want.text) expect(got.text, `${name}: "${text}"`).toContain(text);
+      expect(got.shapes, name).toBeGreaterThanOrEqual(want.shapes);
+    }
+    expect(await violations()).toEqual([]);
+    expect(errors).toEqual([]);
+    await page.close();
+  });
+
+  it('refuses CSS that indirects through custom properties or escapes, with no policy to help', async (ctx) => {
+    if (skip) return ctx.skip(skip);
+    hits.length = 0;
+    const { page, outside } = await open(`${OPEN}indirect.html`);
+    const requests: string[] = [];
+    page.on('request', (r) => requests.push(r.url()));
+    await settled(page);
+    await page.waitForTimeout(500);
+    const states = await page.evaluate(() => [...document.querySelectorAll('figure.ak-mermaid')].map((f) => f.getAttribute('data-ak-mermaid')));
+    expect(states.length).toBe(4);
+    expect(hits.filter((h) => !/^open\/(indirect\.html|_assets\/(site\.css|site\.js|mermaid\.js))$/.test(h))).toEqual([]);
+    expect([...requests, ...outside].filter((u) => !/\/open\/(indirect\.html|_assets\/(site\.css|site\.js|mermaid\.js))$/.test(u))).toEqual([]);
+    const css = await page.evaluate(() => [...document.adoptedStyleSheets].flatMap((sh) => [...sh.cssRules].map((r) => r.cssText)).join('\n') + [...document.querySelectorAll('.ak-mermaid-diagram [style]')].map((e) => e.getAttribute('style')).join('\n'));
+    expect(css).not.toMatch(/--x|var\(|url\(|probe|other\.invalid|\\/);
+    await page.close();
+  });
+
+  it('rebuilds hostile markup and CSS from allowlists (the rebuild fed directly)', async (ctx) => {
+    if (skip) return ctx.skip(skip);
+    const bundle = await esbuild({ entryPoints: [path.join(__dirname, '../../src/browser/sanitize.ts')], bundle: true, write: false, format: 'iife', globalName: 'akSanitize', target: 'es2020' });
+    hits.length = 0;
+    const page = await browser!.newPage();
+    const requests: string[] = [];
+    page.on('request', (r) => requests.push(r.url()));
+    await page.goto(`${base}${OPEN}plain.html`);
+    await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+    const result = await page.evaluate(() => {
+      const { cleanDrawing } = (window as unknown as { akSanitize: typeof import('../../src/browser/sanitize') }).akSanitize;
+      const markup = `<svg id="root" style="transform:scale(30);outline:4000px solid red;overflow:visible;width:9000px;max-width:300px;fill:red">
+        <g class="node btn js-delete" data-hx-get="/probe/hx" data-controller="x" data-look="classic" style="--x:u\\72l(/probe/attrvar);background-image:var(--x);fill:blue;position:fixed;z-index:9999">
+          <rect width="10" height="10" style="stroke:url(/probe/stroke);fill:image-set('/probe/imgset' 1x);stroke-width:2"/>
+          <text>label</text>
+        </g>
+        <foreignObject width="10" height="10"><div><math><annotation-xml encoding="text/html"><img src="/probe/axml"></annotation-xml><maction actiontype="toggle"><mi href="/probe/mhref">x</mi></maction><mglyph src="/probe/mglyph"/><mi href="/probe/mi">y</mi></math></div></foreignObject>
+      </svg>`;
+      const css = '#root{transform:scale(30);outline:4000px solid red;overflow:visible;width:9000px;fill:red;--y:1} #root .node{--x:u\\72l(/probe/cssvar);background-image:var(--x);fill:green;position:fixed;cursor:url(/probe/cursor),auto} #root .btn{color:red} body{display:none} #root ~ p{display:none}';
+      const clean = cleanDrawing(markup, css, 'root')!;
+      const holder = document.createElement('div');
+      holder.className = 'ak-mermaid-diagram';
+      holder.append(clean.svg);
+      document.body.append(holder);
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(clean.css);
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      return { html: holder.innerHTML, css: clean.css, rootStyle: clean.svg.getAttribute('style') };
+    });
+    await page.waitForTimeout(400);
+    expect(hits.filter((h) => h.includes('probe'))).toEqual([]);
+    expect(requests.filter((u) => u.includes('probe'))).toEqual([]);
+    // The root keeps only its few properties.
+    expect(result.rootStyle).toBe('max-width: 300px; fill: red;');
+    expect(result.css).toMatch(/^#root\{fill:red;\}/m);
+    expect(result.css).not.toMatch(/transform|outline|overflow|width:9000|--|var\(|url\(|cursor|position|body|~/);
+    expect(result.css).toContain('#root .akm-node{fill:green;}');
+    expect(result.css).toContain('#root .akm-btn{color:red;}');
+    // Host classes and data attributes cannot reach the host's CSS or scripts.
+    expect(result.html).toContain('class="akm-node akm-btn akm-js-delete"');
+    expect(result.html).toContain('data-look="classic"');
+    expect(result.html).not.toMatch(/data-hx-get|data-controller|position|z-index|image-set|url\(/);
+    // Hostile MathML: no annotation-xml, maction or mglyph, no href.
+    expect(result.html).not.toMatch(/annotation-xml|maction|mglyph|href|<img/);
+    expect(result.html).toContain('<mi>y</mi>');
+    await page.close();
+  });
+
+  it('fails visibly, with the reason, when the renderer cannot load the script', async (ctx) => {
+    if (skip) return ctx.skip(skip);
+    // The renderer frame has an opaque origin, so CORP same-origin on the script blocks it there.
+    const { page } = await open('corp/index.html');
+    await page.waitForFunction(() => [...document.querySelectorAll('figure.ak-mermaid')].every((f) => f.getAttribute('data-ak-mermaid') === 'failed'), null, { timeout: 30_000 });
+    const errors = await page.evaluate(() => [...document.querySelectorAll('.ak-mermaid-error')].map((e) => e.textContent));
+    expect(errors.length).toBeGreaterThan(0);
+    for (const e of errors) expect(e).toMatch(/must be served without Cross-Origin-Resource-Policy/);
+    expect(await page.evaluate(() => [...document.querySelectorAll('pre.ak-mermaid-source')].every((p) => !(p as HTMLElement).hidden))).toBe(true);
     await page.close();
   });
 });

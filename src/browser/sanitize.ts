@@ -1,15 +1,18 @@
 // The final gate for a Mermaid drawing, in the host page. Whatever Mermaid produced, the drawing is
 // parsed inertly and rebuilt from allowlists: known drawing elements only, known attributes only,
-// no links, no element that loads anything, no attribute or CSS value that references anything
-// outside the drawing, every id prefixed so it can neither clash with nor clobber the host page,
-// and CSS only in rules scoped to the drawing's root. Nothing Mermaid does can widen this.
+// no links, no element that loads anything, CSS only from an allowlist of properties with values
+// that cannot load or indirect (no url(), var(), attr(), escapes...), every id and class prefixed
+// so the drawing can neither clash with nor be driven by the host page's own CSS or scripts, and
+// CSS only in rules scoped to the drawing's root. The container it is shown in has paint
+// containment (contentCss), so nothing in it can paint outside its box. Nothing Mermaid does can
+// widen this.
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
 
 const SVG_ELEMENTS = new Set([
-  'svg', 'g', 'defs', 'title', 'desc', 'symbol', 'use', 'path', 'rect', 'circle', 'ellipse', 'line',
+  'svg', 'g', 'switch', 'defs', 'title', 'desc', 'symbol', 'use', 'path', 'rect', 'circle', 'ellipse', 'line',
   'polyline', 'polygon', 'text', 'tspan', 'textPath', 'marker', 'linearGradient', 'radialGradient',
   'stop', 'pattern', 'clipPath', 'mask', 'filter', 'feGaussianBlur', 'feOffset', 'feBlend',
   'feFlood', 'feComposite', 'feMerge', 'feMergeNode', 'feColorMatrix', 'feDropShadow',
@@ -52,10 +55,47 @@ const MATHML_ATTRIBUTES = new Set([
 /** References inside the drawing are the only references kept. */
 const HREF_ELEMENTS = new Set(['use', 'textPath', 'linearGradient', 'radialGradient', 'pattern', 'filter']);
 
-/** CSS values that can load something, whatever the property. Checked on serialised CSSOM. */
-const LOADING_VALUE = /url\(|image-set\(|image\(|cross-fade\(|src\(|element\(|paint\(|expression\(/i;
-/** Properties that could move a drawing over the host page. */
-const BLOCKED_PROPERTY = /^(position|z-index|top|right|bottom|left|inset(-.*)?|float)$/i;
+/**
+ * CSS values refused whatever the property: anything that can load (url(), image-set()...),
+ * indirect through something the checks cannot see (var() to a custom property, attr()), or hide
+ * either (a backslash escape). Checked on serialised CSSOM.
+ */
+const UNSAFE_VALUE = /\\|var\(|url\(|image-set\(|image\(|cross-fade\(|src\(|element\(|paint\(|attr\(|expression\(|env\(/i;
+/**
+ * The CSS properties a drawing may set: those Mermaid's output uses, measured across its diagram
+ * types (paint, text, the box of HTML labels). No custom properties, nothing positioned,
+ * animated, or with images (background-image, border-image, list-style-image, cursor, mask...).
+ */
+const PROPERTIES = new Set([
+  'fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-dasharray',
+  'stroke-dashoffset', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'color', 'opacity',
+  'font-family', 'font-size', 'font-style', 'font-weight', 'font-variant', 'line-height',
+  'letter-spacing', 'text-anchor', 'dominant-baseline', 'alignment-baseline', 'text-align',
+  'text-decoration-line', 'text-decoration-color', 'text-decoration-style', 'text-decoration-thickness',
+  'white-space', 'white-space-collapse', 'text-wrap-mode', 'text-overflow', 'vertical-align', 'display',
+  'visibility', 'width', 'height', 'max-width', 'min-width', 'max-height', 'min-height', 'rx', 'ry',
+  'overflow', 'overflow-x', 'overflow-y', 'background-color', 'shape-rendering', 'paint-order',
+  'align-items', 'justify-content', 'box-shadow', 'mix-blend-mode', 'transform', 'transform-origin',
+  'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'margin-top', 'margin-right',
+  'margin-bottom', 'margin-left', 'border-top-color', 'border-right-color', 'border-bottom-color',
+  'border-left-color', 'border-top-style', 'border-right-style', 'border-bottom-style',
+  'border-left-style', 'border-top-width', 'border-right-width', 'border-bottom-width',
+  'border-left-width', 'border-top-left-radius', 'border-top-right-radius',
+  'border-bottom-left-radius', 'border-bottom-right-radius',
+]);
+/** What may be set on the drawing's root <svg> itself: paint and text, and a maximum width. */
+const ROOT_PROPERTIES = new Set([
+  'fill', 'stroke', 'color', 'font-family', 'font-size', 'font-style', 'font-weight', 'line-height',
+  'max-width', 'background-color',
+]);
+/** The data attributes Mermaid's CSS selects on; others are dropped (hosts key scripts on them). */
+const DATA_ATTRIBUTES = new Set(['data-look', 'data-color-id', 'data-et', 'data-edge']);
+/** Every class in a drawing gets this prefix, in the markup and in the drawing's CSS. */
+export const CLASS_PREFIX = 'akm-';
+
+function allowedDeclaration(name: string, value: string, root: boolean): boolean {
+  return (root ? ROOT_PROPERTIES : PROPERTIES).has(name) && !UNSAFE_VALUE.test(value);
+}
 const LOCAL_URL = /url\(\s*(['"]?)#([^'")\s]+)\1\s*\)/gi;
 const MAX_NODES = 100_000;
 
@@ -84,13 +124,13 @@ export function cleanDrawing(markup: string, css: string, rootId: string, doc: D
   const scratch = doc.createElement('span');
   let count = 0;
 
-  const copyStyle = (raw: string, target: Element) => {
+  const copyStyle = (raw: string, target: Element, root: boolean) => {
     scratch.style.cssText = raw;
     const style = (target as unknown as ElementCSSInlineStyle).style;
     for (let i = 0; i < scratch.style.length; i++) {
       const name = scratch.style.item(i);
       const value = scratch.style.getPropertyValue(name);
-      if (BLOCKED_PROPERTY.test(name) || LOADING_VALUE.test(value)) continue;
+      if (!allowedDeclaration(name, value, root)) continue;
       style.setProperty(name, value, scratch.style.getPropertyPriority(name));
     }
     scratch.style.cssText = '';
@@ -104,7 +144,7 @@ export function cleanDrawing(markup: string, css: string, rootId: string, doc: D
       if (!mapped) unsafe = true;
       return `url(#${mapped ?? ''})`;
     });
-    if (unsafe || LOADING_VALUE.test(rewritten.replace(/url\(#[\w-]+\)/g, '')) || /javascript:|data:|\\/i.test(rewritten)) return null;
+    if (unsafe || UNSAFE_VALUE.test(rewritten.replace(/url\(#[\w-]+\)/g, '')) || /javascript:|data:/i.test(rewritten)) return null;
     return rewritten;
   };
 
@@ -124,10 +164,15 @@ export function cleanDrawing(markup: string, css: string, rootId: string, doc: D
       let attrName = attr.name === 'xlink:href' ? 'href' : attr.name;
       const value = attr.value;
       const aria = /^aria-(label|labelledby|describedby|hidden|roledescription)$/.test(attrName);
-      const data = /^data-[a-z][a-z0-9-]*$/.test(attrName);
+      const data = DATA_ATTRIBUTES.has(attrName);
       if (!attributes.has(attrName) && !aria && !data) continue;
       if (attrName === 'style') {
-        copyStyle(value, out);
+        copyStyle(value, out, el === source);
+        continue;
+      }
+      if (attrName === 'class') {
+        const classes = value.split(/\s+/).filter((c) => /^-?[A-Za-z_][\w-]*$/.test(c)).map((c) => CLASS_PREFIX + c);
+        if (classes.length) out.setAttribute('class', classes.join(' '));
         continue;
       }
       if (attrName === 'id') {
@@ -195,22 +240,29 @@ export function cleanCss(css: string, rootId: string, ids: Map<string, string>):
     return '';
   }
   const root = `#${rootId}`;
-  const rewriteIds = (selector: string) => selector.replace(/#([A-Za-z_][\w-]*)/g, (m, id: string) => (ids.has(id) ? `#${ids.get(id)}` : m));
+  // Ids to their prefixed form, classes to theirs; the root id stays as it is.
+  const rewrite = (selector: string) =>
+    selector
+      .replace(/#([A-Za-z_][\w-]*)/g, (m, id: string) => (ids.has(id) && id !== rootId ? `#${ids.get(id)}` : m))
+      .replace(/\.(-?[A-Za-z_][\w-]*)/g, (_m, cls: string) => `.${CLASS_PREFIX}${cls}`);
   const rules = (list: CSSRuleList): string => {
     let out = '';
     for (const rule of list) {
       if (rule instanceof CSSStyleRule) {
         const selectors = rule.selectorText.split(',').map((s) => s.trim());
-        const scoped = selectors.every((s) => (s === root || /^[ .:>[]/.test(s.slice(root.length))) && s.startsWith(root) && !/[~+]/.test(s));
+        const scoped = selectors.every((s) => (s === root || /^[ .:>[]/.test(s.slice(root.length))) && s.startsWith(root) && !/[~+\\]/.test(s));
         if (!scoped) continue;
+        // A selector that can match the root itself ("#root", "#root:hover", "#root.x") may set
+        // only the root's few properties; one that steps into it ("#root .node") the full list.
+        const touchesRoot = selectors.some((s) => !/^[ >]/.test(s.slice(root.length)));
         let body = '';
         for (let i = 0; i < rule.style.length; i++) {
           const name = rule.style.item(i);
           const value = rule.style.getPropertyValue(name);
-          if (BLOCKED_PROPERTY.test(name) || LOADING_VALUE.test(value)) continue;
+          if (!allowedDeclaration(name, value, touchesRoot)) continue;
           body += `${name}:${value}${rule.style.getPropertyPriority(name) ? ' !important' : ''};`;
         }
-        if (body) out += `${selectors.map(rewriteIds).join(',')}{${body}}\n`;
+        if (body) out += `${selectors.map(rewrite).join(',')}{${body}}\n`;
       } else if (rule instanceof CSSMediaRule) {
         const inner = rules(rule.cssRules);
         if (inner) out += `@media ${rule.conditionText}{${inner}}\n`;

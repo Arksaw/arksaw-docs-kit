@@ -79,7 +79,7 @@ export const contentCss = String.raw`
   font-size: 0.9rem; text-align: center; box-sizing: border-box;
 }
 
-.ak-content .ak-mermaid .ak-mermaid-diagram { overflow-x: auto; }
+.ak-content .ak-mermaid .ak-mermaid-diagram { overflow: auto; contain: paint; isolation: isolate; position: relative; }
 .ak-content .ak-mermaid .ak-mermaid-diagram > svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 .ak-content .ak-mermaid .ak-mermaid-source { white-space: pre; }
 .ak-content .ak-mermaid-error { margin: 0 0 0.5em; font-size: 0.88rem; color: var(--ak-c-warn); }
