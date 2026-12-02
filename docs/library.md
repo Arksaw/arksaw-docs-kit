@@ -1,0 +1,44 @@
+---
+nav_order: 4
+summary: "The library API arksaw-site uses: compileProject, renderHtml and contentCss."
+---
+
+# Library
+
+`@arksaw/docs-kit` loads with `require` from CommonJS (including Jest with ts-jest) and with `import` from ES modules, and ships type declarations for both. Every dependency it loads is CommonJS, so no ES module support is needed in the host. The authoritative definition of this API is `CONTRACT.md` in this repository.
+
+```ts
+import { compileProject, renderHtml, contentCss, FORMAT_VERSION } from '@arksaw/docs-kit';
+
+const build = await compileProject('/path/to/unpacked/bundle', { includeDrafts: false });
+if (!build.ok) console.log(build.diagnostics);
+
+const html = renderHtml(build.pages[0].html, {
+  page: (path) => `/projects/${build.manifest.project.slug}/docs/${path}`,
+  update: (slug) => `/notes/${slug}`,
+  media: ({ sha256, kind }) => ({ src: `/media/${sha256}` }),
+});
+```
+
+## compileProject
+
+`compileProject(root, options)` reads `arksaw.yaml`, the docs folder and the updates folder under `root`, and returns a `Build`: the manifest, every page in reading order with its placeholder HTML, headings and front matter, the navigation tree, the updates newest first, every referenced media file as an `AssetRef`, and the diagnostics. `ok` is true when no diagnostic is an error.
+
+It never throws for problems in the content; those are diagnostics. It throws only when it cannot read files, or when `arksaw.yaml` is missing.
+
+## Placeholder HTML and renderHtml
+
+Compiled HTML does not depend on where it is served. It holds two placeholders:
+
+- Links to other pages, `<a href="page:research/x#heading">`, and to updates, `<a href="update:slug">`.
+- Media, `<arksaw-media sha256="..." kind="image" alt="..." caption="..."></arksaw-media>`.
+
+`renderHtml(html, resolver)` replaces them, using the resolver for URLs. It writes the final markup: an image with `srcset` when the resolver gives `sources`, a figure with a caption when there is one, a video with controls and its poster. When `media` returns `null`, it renders a visible "missing" marker instead.
+
+Everything else in the HTML is final and safe to serve as it is: raw HTML in the source is escaped, links may only use `http`, `https` and `mailto`, code is highlighted into plain spans, and SVG diagrams are sanitised and scoped before they are inlined.
+
+## contentCss
+
+`contentCss` styles everything inside an element with class `ak-content`, the wrapper the host puts around page HTML. All its classes start with `ak-`. It reads these custom properties, which the host defines for light and dark: `--ak-fg`, `--ak-bg`, `--ak-muted`, `--ak-border`, `--ak-accent`, `--ak-code-bg`, `--ak-font-body`, `--ak-font-mono`. Other colours, such as callouts and code highlighting, are mixed from them, so they follow the host's theme.
+
+Inlined diagrams switch on the system theme, and also on a `data-theme="light"` or `data-theme="dark"` attribute on the root element, so a host whose theme toggle sets that attribute gets diagrams that follow it.

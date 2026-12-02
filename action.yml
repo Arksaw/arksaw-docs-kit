@@ -1,0 +1,52 @@
+name: Arksaw docs
+description: Check an Arksaw project's docs with arksaw-docs and, when asked, publish them to the site.
+author: Arksaw
+
+inputs:
+  site-url:
+    description: Site to publish to. Also the audience of the GitHub OIDC token.
+    required: false
+    default: https://projects.arksaw.com
+  publish:
+    description: >-
+      "true" to publish after a clean check. Pass true only for pushes to the registered branch
+      (see docs/github-action.md for an expression that does this).
+    required: false
+    default: 'false'
+  working-directory:
+    description: Folder holding arksaw.yaml, relative to the workspace.
+    required: false
+    default: '.'
+  node-version:
+    description: Node.js version used to build and run the kit.
+    required: false
+    default: '24'
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Build docs-kit
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        npm ci --no-audit --no-fund --loglevel=error
+
+    - name: Check docs
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ARKSAW_SITE: ${{ inputs.site-url }}
+      run: node "$GITHUB_ACTION_PATH/dist/cli.cjs" check
+
+    - name: Publish docs
+      if: inputs.publish == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ARKSAW_SITE: ${{ inputs.site-url }}
+      run: node "$GITHUB_ACTION_PATH/dist/cli.cjs" publish

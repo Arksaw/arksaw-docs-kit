@@ -1,0 +1,68 @@
+{
+  "name": "@arksaw/docs-kit",
+  "version": "0.1.0",
+  "description": "Documentation compiler, CLI and GitHub action for Arksaw project docs.",
+  "private": true,
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Arksaw/arksaw-docs-kit.git"
+  },
+  "type": "commonjs",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "arksaw-docs": "./dist/cli.cjs"
+  },
+  "files": [
+    "dist",
+    "action.yml"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsup",
+    "prepare": "tsup",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check:docs": "node dist/cli.cjs check"
+  },
+  "dependencies": {
+    "commander": "^14.0.3",
+    "domhandler": "^5.0.3",
+    "highlight.js": "^11.11.1",
+    "htmlparser2": "^10.0.0",
+    "markdown-it": "^14.1.0",
+    "postcss": "^8.5.6",
+    "re2js": "^2.10.0",
+    "tar": "7.5.21",
+    "yaml": "^2.8.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/markdown-it": "^14.1.2",
+    "@types/node": "^24.0.0",
+    "eslint": "^10.16.0",
+    "tsup": "^9.0.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.0",
+    "vitest": "^5.1.2"
+  }
+}

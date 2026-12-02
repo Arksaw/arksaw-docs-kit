@@ -1,0 +1,68 @@
+import { isMap, isPair, isScalar, LineCounter, parseDocument, type Document } from 'yaml';
+
+export interface ParsedYaml {
+  value: unknown;
+  errors: { message: string; line?: number }[];
+  /** 1-based line of a key (top level or dotted path), offset by the caller's line offset. */
+  lineOf(path: string[]): number | undefined;
+}
+
+/**
+ * Parse YAML with the core (YAML 1.2) schema, so dates stay strings, and keep enough position
+ * information to report diagnostics by line. `firstLine` is the 1-based line of the text's first
+ * line in its file.
+ */
+export function parseYaml(text: string, firstLine = 1): ParsedYaml {
+  const lineCounter = new LineCounter();
+  let doc: Document.Parsed;
+  try {
+    doc = parseDocument(text, { lineCounter, schema: 'core', prettyErrors: false, uniqueKeys: true });
+  } catch (err) {
+    return { value: undefined, errors: [{ message: String(err), line: firstLine }], lineOf: () => undefined };
+  }
+  const lineAt = (offset: number | undefined): number | undefined =>
+    offset === undefined ? undefined : lineCounter.linePos(offset).line + firstLine - 1;
+
+  const errors = doc.errors.map((e) => ({
+    message: e.message.split('\n')[0] ?? e.message,
+    line: lineAt(e.pos?.[0]),
+  }));
+
+  return {
+    value: errors.length ? undefined : doc.toJS({ maxAliasCount: 50 }),
+    errors,
+    lineOf(path) {
+      let node: unknown = doc.contents;
+      let line: number | undefined;
+      for (const key of path) {
+        if (!isMap(node)) return line;
+        const pair = node.items.find((p) => isPair(p) && isScalar(p.key) && String(p.key.value) === key);
+        if (!pair) return line;
+        line = lineAt(isScalar(pair.key) ? pair.key.range?.[0] : undefined) ?? line;
+        node = pair.value;
+      }
+      return line;
+    },
+  };
+}
+
+/** Split leading `---` front matter from a Markdown file. Lines are 1-based. */
+export function splitFrontMatter(source: string): {
+  yaml: string | null;
+  yamlFirstLine: number;
+  body: string;
+  /** Number of lines before the body starts. */
+  bodyOffset: number;
+  unterminated: boolean;
+} {
+  const text = source.replace(/^\uFEFF/, '');
+  const m = /^---[ \t]*\r?\n/.exec(text);
+  if (!m) return { yaml: null, yamlFirstLine: 0, body: text, bodyOffset: 0, unterminated: false };
+  const rest = text.slice(m[0].length);
+  const end = /^(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/m.exec(rest);
+  if (!end) return { yaml: null, yamlFirstLine: 0, body: text, bodyOffset: 0, unterminated: true };
+  const yaml = rest.slice(0, end.index);
+  const consumed = m[0] + yaml + end[0];
+  const bodyOffset = consumed.split('\n').length - 1;
+  return { yaml, yamlFirstLine: 2, body: text.slice(consumed.length), bodyOffset, unterminated: false };
+}

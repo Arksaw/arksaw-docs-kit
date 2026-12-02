@@ -1,0 +1,7 @@
+arksaw: 1
+project:
+  slug: docs-kit
+  name: docs-kit
+  description: The documentation compiler, CLI and GitHub action behind Arksaw project docs.
+  started: 2026-12-01
+  tags: [tooling, docs]
