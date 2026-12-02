@@ -673,13 +673,23 @@ untrusted:
 - In text output, C0 (newline and tab included), DEL, C1, U+2028/2029 and bidi controls
   (U+061C, U+200E, U+200F, U+202A-202E, U+2066-2069) in any value become a space; in page and
   update sources and Mermaid `content` newline and tab are kept and the rest removed. Error
-  messages from the site get the same treatment. This holds for terminals and pipes; `docs read
+  messages from the site get the same treatment. Invisible characters that can carry hidden
+  text are removed: tag characters (U+E0000-E007F), zero-width space, non-joiner and joiner
+  (U+200B-200D), word joiner (U+2060) and BOM (U+FEFF) everywhere; soft hyphen (U+00AD) and
+  variation selectors (U+FE00-FE0F, U+E0100-E01EF) from one-line values (page sources keep them,
+  as they change how visible text renders). This holds for terminals and pipes; `docs read
   --raw` and `updates read --raw` print the source byte for byte and are refused when
   `io.terminal` is true.
-- `--json` escapes C1, U+2028/2029 and bidi controls as `\uXXXX` as well as what JSON escapes.
-- In suggested commands and in `docs ls` paths, a value from the site is shell-quoted (single
-  quotes) unless it is only letters, digits and `@%+=:,./_-` and does not start with `-`; a
-  suggested command puts `--` before its positional arguments when one starts with `-`.
+- `--json` escapes C1, U+2028/2029, bidi controls and all the invisible characters above as
+  `\uXXXX` (UTF-16 code units) as well as what JSON escapes.
+- In suggested commands and in `docs ls` paths, a value from the site must read back as exactly
+  itself in sh, bash, zsh, fish and PowerShell. It is printed bare when it is only letters,
+  digits and `._/:=+-` and starts with none of `=` and `-`, else in single quotes. A value no
+  single-quoting keeps literal in all five (one holding `'`, `\` or U+2018-201B, or PowerShell's
+  `--%`) is never put in a command: the command shows a placeholder such as `<path>`, and the
+  value follows on its own line, labelled (`docs ls` shows it as `[literally: …]`). A suggested
+  command puts `--` before its positional arguments when one starts with `-`. cmd.exe is not
+  supported: no quoting keeps every character literal there.
 - `docs read` accepts a page URL in place of slug and path only on the selected site.
 - A page or update whose `markdown` is `null` is reported as having no stored source (exit 1).
 

@@ -11,7 +11,7 @@
 
 import { commandHelp, parseArgs, UsageError, type CommandSpec, type OptionSpec, type Parsed } from './args';
 import { ApiError, createClient, InvalidRequestError, normaliseSite, type Client } from './client';
-import { cleanBody, cleanLine, cleanOutput, deepClean, jsonText, shellQuote } from './safe';
+import { cleanBody, cleanLine, cleanOutput, deepClean, jsonText, shellWord, shown } from './safe';
 import type { MediaItemDetail, MediaItemSummary, MediaKind, MediaUsage, NavSection, ProjectSummary } from './types';
 
 export type { ArgumentSpec, CommandSpec, OptionSpec } from './args';
@@ -112,7 +112,7 @@ const specs: (CommandSpec & { run: (p: Parsed, x: Run) => Promise<void>; notFoun
       const res = await x.client.project(slug);
       if (x.json) return x.out(jsonText(res));
       const pr = x.view(res);
-      const lines = [x.style.bold(`${shellQuote(pr.slug)}  ${pr.name}`)];
+      const lines = [x.style.bold(`${shown(pr.slug)}  ${pr.name}`)];
       if (pr.description) lines.push(...wrap(pr.description, x.io.columns, ''));
       const m = meta([pr.started && `started ${day(pr.started)}`, pr.tags.length && `tags: ${pr.tags.join(', ')}`, pr.visibility === 'private' && 'private']);
       if (m) lines.push(m);
@@ -126,14 +126,14 @@ const specs: (CommandSpec & { run: (p: Parsed, x: Run) => Promise<void>; notFoun
       lines.push('');
       if (pr.updates.length) {
         lines.push('Recent updates:');
-        for (const u of pr.updates) lines.push(`  ${day(u.date)}  ${shellQuote(u.slug)}  ${u.title}`);
+        for (const u of pr.updates) lines.push(`  ${day(u.date)}  ${shown(u.slug)}  ${u.title}`);
         lines.push(`  read one: ${x.cmd('updates read', [slug, ph('<update>')], [], pr.updates.some((u) => u.slug.startsWith('-')))}`, `  all:      ${x.cmd('updates', [slug])}`);
       } else {
         lines.push('Updates: none');
       }
       if (pr.related.length) {
         lines.push('', 'Related projects:');
-        for (const r of pr.related) lines.push(`  ${shellQuote(r.slug)}  ${r.name}`);
+        for (const r of pr.related) lines.push(`  ${shown(r.slug)}  ${r.name}`);
         lines.push(`  show one: ${x.cmd('project', [ph('<slug>')], [], pr.related.some((r) => r.slug.startsWith('-')))}`);
       }
       if (pr.orphanedMedia.length) {
@@ -163,11 +163,11 @@ const specs: (CommandSpec & { run: (p: Parsed, x: Run) => Promise<void>; notFoun
         `read a page: ${x.cmd('docs read', [slug, ph('<path>')], [], docs.pages.some((pg) => pg.path.startsWith('-')))}`,
         '',
       ];
-      const shown = new Set<string>();
-      const label = (path: string, section: boolean) => (path ? `${shellQuote(path)}${section ? '/' : ''}` : '/');
+      const listed = new Set<string>();
+      const label = (path: string, section: boolean) => (path ? `${shown(path)}${section ? '/' : ''}` : '/');
       const add = (indent: string, text: string, title: string, path: string | null) => {
         lines.push(`${indent}${text}  ${title}`);
-        if (path !== null) shown.add(path);
+        if (path !== null) listed.add(path);
         const summary = path !== null ? summaries.get(path) : undefined;
         if (long && summary) lines.push(...wrap(summary, x.io.columns, `${indent}    `).map((l) => x.style.dim(l)));
       };
@@ -183,7 +183,7 @@ const specs: (CommandSpec & { run: (p: Parsed, x: Run) => Promise<void>; notFoun
       };
       if (docs.nav.path !== null) add('', '/', docs.nav.title, docs.nav.path);
       walk(docs.nav, docs.nav.path !== null ? '  ' : '');
-      const rest = docs.pages.filter((pg) => !shown.has(pg.path));
+      const rest = docs.pages.filter((pg) => !listed.has(pg.path));
       if (rest.length) {
         lines.push('', 'Not in the navigation:');
         for (const pg of rest) add('  ', label(pg.path, false), pg.title, pg.path);
@@ -235,7 +235,7 @@ const specs: (CommandSpec & { run: (p: Parsed, x: Run) => Promise<void>; notFoun
       if (!list.updates.length) return x.out('no updates\n');
       const lines = [`read one: ${x.cmd('updates read', [slug, ph('<update>')], [], list.updates.some((u) => u.slug.startsWith('-')))}`, ''];
       for (const u of list.updates) {
-        lines.push(`${day(u.date)}  ${shellQuote(u.slug)}  ${u.title}`);
+        lines.push(`${day(u.date)}  ${shown(u.slug)}  ${u.title}`);
         if (u.summary) lines.push(...wrap(u.summary, x.io.columns, '  ').map((l) => x.style.dim(l)));
       }
       if (list.nextCursor) {
@@ -284,11 +284,11 @@ const specs: (CommandSpec & { run: (p: Parsed, x: Run) => Promise<void>; notFoun
       const query = JSON.stringify(cleanLine(res.query ?? q));
       if (!res.results.length) return x.out(`no results for ${query}\n`);
       const blocks = res.results.map((r, i) => {
-        const where = r.type === 'page' ? `page ${r.path ? shellQuote(r.path) : '/'}` : `update ${shellQuote(r.path)}`;
+        const where = r.type === 'page' ? `page ${r.path ? shown(r.path) : '/'}` : `update ${shown(r.path)}`;
         const read = r.type === 'page' ? x.cmd('docs read', [r.project, r.path || undefined]) : x.cmd('updates read', [r.project, r.path]);
         const n = `${i + 1}. `;
         const pad = ' '.repeat(n.length);
-        return [x.style.bold(`${n}${r.title}`) + ` (${shellQuote(r.project)}, ${where})`, ...wrap(r.snippet, x.io.columns, pad), `${pad}${read}`].join('\n');
+        return [x.style.bold(`${n}${r.title}`) + ` (${shown(r.project)}, ${where})`, ...wrap(r.snippet, x.io.columns, pad), `${pad}${read}`].join('\n');
       });
       x.out(`${res.results.length} result${res.results.length === 1 ? '' : 's'} for ${query}\n\n${blocks.join('\n\n')}\n`);
     },
@@ -484,7 +484,7 @@ export async function runReadCommand(argv: string[], io: CommandIo): Promise<num
     bold: (s) => (color ? `\x1b[1m${s}\x1b[22m` : s),
     dim: (s) => (color ? `\x1b[2m${s}\x1b[22m` : s),
   };
-  const siteWords = site !== undefined ? ['--site', shellQuote(site)] : [];
+  const siteWords = site !== undefined ? ['--site', site] : [];
   const x: Run = {
     io,
     client,
@@ -493,13 +493,30 @@ export async function runReadCommand(argv: string[], io: CommandIo): Promise<num
     json: Boolean(parsed.options.json),
     view: (v) => deepClean(v),
     cmd: (name, positionals = [], options = [], forceDash = false) => {
+      // A value no quoting keeps literal in every shell (a quote or a backslash) is not put in the
+      // command: the command shows a placeholder, and the value follows on its own, labelled.
+      const argNames = specs.find((c) => c.name === name)?.arguments.map((a) => (a.name === 'item' ? 'kind>/<asset-slug' : a.name)) ?? [];
+      const apart: string[] = [];
+      const word = (value: string, placeholder: string) => {
+        const w = shellWord(value);
+        if (w !== null) return w;
+        apart.push(`${placeholder} is, literally: ${value}`);
+        return placeholder;
+      };
       const pos = positionals.filter((w): w is string | Placeholder => w !== undefined && w !== '');
-      const posWords = pos.map((w) => (typeof w === 'string' ? shellQuote(w) : w.ph));
-      const optWords = options.flatMap(([flag, value]) => (value === undefined ? [flag] : [flag, shellQuote(value)]));
+      const posWords = pos.map((w, i) => (typeof w === 'string' ? word(w, `<${argNames[i] ?? 'argument'}>`) : w.ph));
+      const optWords = options.flatMap(([flag, value]) => {
+        if (value === undefined) return [flag];
+        const placeholder = `<${specs.find((c) => c.name === name)?.options.find((o) => `--${o.name}` === flag)?.value ?? 'value'}>`;
+        return [flag, word(value, placeholder)];
+      });
+      const site = siteWords.length ? ['--site', word(siteWords[1]!, '<url>')] : [];
       // "--" ends the options, so a value that starts with "-" cannot be read as one.
       const dash = forceDash || pos.some((w) => typeof w === 'string' && w.startsWith('-'));
-      const words = dash ? [...optWords, ...siteWords, '--', ...posWords] : [...posWords, ...optWords, ...siteWords];
-      return [`${pre}${name}`, ...words].join(' ');
+      const words = dash ? [...optWords, ...site, '--', ...posWords] : [...posWords, ...optWords, ...site];
+      const command = [`${pre}${name}`, ...words].join(' ');
+      if (!apart.length) return command;
+      return [command, ...apart.map((a) => `    (${a}; shown apart because no quoting is safe in every shell)`)].join('\n');
     },
   };
 
@@ -575,7 +592,7 @@ export function wrap(text: string, columns: number | undefined, indent: string):
 }
 
 function projectBlock(pr: ProjectSummary, x: Run): string {
-  const lines = [x.style.bold(`${shellQuote(pr.slug)}  ${pr.name}`)];
+  const lines = [x.style.bold(`${shown(pr.slug)}  ${pr.name}`)];
   if (pr.description) lines.push(...wrap(pr.description, x.io.columns, '  '));
   const m = meta([pr.tags.length && `tags: ${pr.tags.join(', ')}`, pr.updatedAt && `updated ${day(pr.updatedAt)}`, pr.visibility === 'private' && 'private']);
   if (m) lines.push(`  ${m}`);
@@ -584,7 +601,7 @@ function projectBlock(pr: ProjectSummary, x: Run): string {
 }
 
 function where(u: MediaUsage): string {
-  return `${u.in} ${u.in === 'page' && !u.path ? '/' : shellQuote(u.path)}`;
+  return `${u.in} ${u.in === 'page' && !u.path ? '/' : shown(u.path)}`;
 }
 
 function usageList(usages: MediaUsage[]): string {
@@ -592,7 +609,7 @@ function usageList(usages: MediaUsage[]): string {
 }
 
 function mediaLines(it: MediaItemSummary): string[] {
-  const head = `${shellQuote(`${it.kind}/${it.slug}`)}  ${it.versions} version${it.versions === 1 ? '' : 's'}${it.orphaned ? `, orphaned${it.orphanedAt ? ` since ${day(it.orphanedAt)}` : ''}` : ''}`;
+  const head = `${shown(`${it.kind}/${it.slug}`)}  ${it.versions} version${it.versions === 1 ? '' : 's'}${it.orphaned ? `, orphaned${it.orphanedAt ? ` since ${day(it.orphanedAt)}` : ''}` : ''}`;
   const on = it.orphaned ? usageList(it.lastUsages ?? []) : usageList(it.usages ?? []);
   return [head, `  ${it.orphaned ? 'last on' : 'on'}: ${on || 'nothing'}`];
 }
@@ -644,7 +661,7 @@ function mediaTarget(item: string): { kind: MediaKind; assetSlug: string } {
 function historyText(item: MediaItemDetail): string {
   const n = item.versions.length;
   const lines = [
-    `${shellQuote(`${item.kind}/${item.slug}`)}  ${n} version${n === 1 ? '' : 's'}${item.orphaned ? `, orphaned${item.orphanedAt ? ` since ${day(item.orphanedAt)}` : ''}` : ''}`,
+    `${shown(`${item.kind}/${item.slug}`)}  ${n} version${n === 1 ? '' : 's'}${item.orphaned ? `, orphaned${item.orphanedAt ? ` since ${day(item.orphanedAt)}` : ''}` : ''}`,
   ];
   if (item.url) lines.push(item.url);
   if (item.orphaned && item.lastUsages?.length) lines.push(`last on: ${usageList(item.lastUsages)}`);
