@@ -25,7 +25,15 @@ interface Entry {
   output: HTMLElement | null;
   error: HTMLElement | null;
   sheet: CSSStyleSheet | null;
+  /** The last attempt failed because the renderer did not start or answer: run() tries again. */
+  retry: boolean;
 }
+
+/** The renderer did not start, or stopped answering; it is discarded and started afresh next time. */
+class RendererFailure extends Error {}
+
+/** How long one drawing may take; a test may shorten it by setting this symbol before the script loads. */
+const RENDER_TIMEOUT = Symbol.for('arksaw.docs-kit.mermaid.render-timeout');
 
 function shortMessage(err: unknown): string {
   // Errors from the renderer frame are another realm's: not instanceof this realm's Error.
@@ -51,10 +59,26 @@ function startHost(scriptUrl: string): void {
 
   /** Longest drawing accepted back from the frame. */
   const MAX_MARKUP = 20_000_000;
+  const configured = Number((window as unknown as Record<symbol, unknown>)[RENDER_TIMEOUT]);
+  const renderTimeout = Number.isFinite(configured) && configured > 0 ? configured : 30_000;
+  let current: HTMLIFrameElement | null = null;
+  /** Throw a renderer away: its frame goes, and the next drawing starts a new one. */
+  const discard = (frame: HTMLIFrameElement) => {
+    frame.remove();
+    if (current === frame) {
+      current = null;
+      renderer = null;
+    }
+  };
   const getRenderer = (): Promise<Renderer> => {
     renderer ??= new Promise<Renderer>((resolve, reject) => {
       const url = new URL(scriptUrl, document.baseURI);
       const frame = document.createElement('iframe');
+      current = frame;
+      const fail = (message: string) => {
+        discard(frame);
+        reject(new RendererFailure(message));
+      };
       // An opaque origin: scripts run, but nothing in the frame can reach this page.
       frame.setAttribute('sandbox', 'allow-scripts');
       frame.setAttribute('aria-hidden', 'true');
@@ -67,12 +91,12 @@ function startHost(scriptUrl: string): void {
       frame.srcdoc = `<!doctype html><html data-ak-mermaid-renderer><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${attr(policy)}"><script src="${attr(url.href)}"></script></head><body></body></html>`;
       frame.addEventListener('load', () => {
         const target = frame.contentWindow;
-        if (!target) return reject(new Error('the Mermaid renderer did not start'));
+        if (!target) return fail('the Mermaid renderer did not start');
         const channel = new MessageChannel();
         // The frame loads this script as a cross-origin, no-cors request (its origin is opaque).
         // If it never answers, say why instead of waiting forever.
         const timer = setTimeout(() => {
-          reject(new Error(`the renderer could not load ${url.pathname}; it must be served without Cross-Origin-Resource-Policy: same-origin or same-site`));
+          fail(`the renderer could not load ${url.pathname}; it must be served without Cross-Origin-Resource-Policy: same-origin or same-site, and without a Fetch-Metadata policy that refuses cross-site requests`);
         }, 15_000);
         const pending = new Map<number, { resolve: (r: { svg: string; css: string }) => void; reject: (e: Error) => void }>();
         let next = 0;
@@ -96,9 +120,27 @@ function startHost(scriptUrl: string): void {
         };
         const client: Renderer = {
           render: (id, source, themeVariables, font) =>
-            new Promise((ok, fail) => {
+            new Promise((ok, refuse) => {
               const request = ++next;
-              pending.set(request, { resolve: ok, reject: fail });
+              // A drawing that never comes back (Mermaid stuck in a loop) costs the renderer:
+              // the frame is discarded so the drawings after it get a fresh one.
+              const timer = setTimeout(() => {
+                pending.delete(request);
+                discard(frame);
+                for (const [, other] of pending) other.reject(new RendererFailure('the renderer was restarted'));
+                pending.clear();
+                refuse(new RendererFailure(`drawing took longer than ${renderTimeout / 1000} s`));
+              }, renderTimeout);
+              pending.set(request, {
+                resolve: (r) => {
+                  clearTimeout(timer);
+                  ok(r);
+                },
+                reject: (e) => {
+                  clearTimeout(timer);
+                  refuse(e);
+                },
+              });
               channel.port1.postMessage({ request, id, source, themeVariables, font });
             }),
         };
@@ -113,7 +155,25 @@ function startHost(scriptUrl: string): void {
     if (sheet) document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
   };
 
-  const draw = async (entry: Entry, theme: ReturnType<typeof themeFor>): Promise<void> => {
+  const showFailure = (entry: Entry, err: unknown) => {
+    entry.retry = err instanceof RendererFailure;
+    entry.output?.remove();
+    entry.output = null;
+    dropSheet(entry.sheet);
+    entry.sheet = null;
+    entry.pre.hidden = false;
+    if (!entry.error) {
+      entry.error = document.createElement('p');
+      entry.error.className = 'ak-mermaid-error';
+      entry.error.setAttribute('role', 'status');
+      entry.pre.before(entry.error);
+    }
+    entry.error.textContent = `This diagram could not be drawn: ${shortMessage(err)}`;
+    entry.figure.setAttribute('data-ak-mermaid', 'failed');
+  };
+
+  /** Draws one figure; returns the renderer's failure, if that is why it failed. */
+  const draw = async (entry: Entry, theme: ReturnType<typeof themeFor>): Promise<RendererFailure | null> => {
     const id = `ak-mermaid-${token}-${++counter}`;
     try {
       const r = await getRenderer();
@@ -128,6 +188,9 @@ function startHost(scriptUrl: string): void {
       if (!entry.output) {
         entry.output = document.createElement('div');
         entry.output.className = 'ak-mermaid-diagram';
+        // Paint containment whatever the host's CSS says: nothing in the drawing paints outside
+        // its box. CSSOM, so no inline-style policy applies.
+        entry.output.style.contain = 'paint';
         entry.pre.after(entry.output);
       }
       dropSheet(entry.sheet);
@@ -139,20 +202,11 @@ function startHost(scriptUrl: string): void {
       entry.error?.remove();
       entry.error = null;
       entry.figure.setAttribute('data-ak-mermaid', 'drawn');
+      entry.retry = false;
+      return null;
     } catch (err) {
-      entry.output?.remove();
-      entry.output = null;
-      dropSheet(entry.sheet);
-      entry.sheet = null;
-      entry.pre.hidden = false;
-      if (!entry.error) {
-        entry.error = document.createElement('p');
-        entry.error.className = 'ak-mermaid-error';
-        entry.error.setAttribute('role', 'status');
-        entry.pre.before(entry.error);
-      }
-      entry.error.textContent = `This diagram could not be drawn: ${shortMessage(err)}`;
-      entry.figure.setAttribute('data-ak-mermaid', 'failed');
+      showFailure(entry, err);
+      return err instanceof RendererFailure ? err : null;
     }
   };
 
@@ -161,7 +215,7 @@ function startHost(scriptUrl: string): void {
     for (const pre of root.querySelectorAll<HTMLElement>('figure.ak-mermaid > pre.ak-mermaid-source')) {
       if (seen.has(pre)) continue;
       seen.add(pre);
-      const entry: Entry = { figure: pre.parentElement!, pre, source: pre.textContent ?? '', output: null, error: null, sheet: null };
+      const entry: Entry = { figure: pre.parentElement!, pre, source: pre.textContent ?? '', output: null, error: null, sheet: null, retry: false };
       entries.push(entry);
       found.push(entry);
     }
@@ -182,7 +236,13 @@ function startHost(scriptUrl: string): void {
       const key = JSON.stringify(theme);
       const changed = key !== lastTheme;
       lastTheme = key;
-      for (const entry of changed ? entries : fresh) await draw(entry, theme);
+      // Fresh figures, and those whose renderer failed; all of them when the theme changed.
+      // A renderer that failed is not started again in the same pass: the rest wait for the next.
+      let failure: RendererFailure | null = null;
+      for (const entry of changed ? entries : entries.filter((e) => e.retry || fresh.includes(e))) {
+        if (failure) showFailure(entry, failure);
+        else failure = await draw(entry, theme);
+      }
     });
     return queue;
   };

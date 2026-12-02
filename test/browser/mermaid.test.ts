@@ -134,6 +134,18 @@ let skip = '';
 const hits: string[] = [];
 /** Pages under /open/ are served with no content security policy at all. */
 const OPEN = 'open/';
+/** While false, scripts under /corp/ are sent with Cross-Origin-Resource-Policy: same-origin. */
+let corpFixed = false;
+/**
+ * Prepended to the script under /hang/: in the renderer frame, drawings are never answered (as if
+ * Mermaid looped forever); in the host page, the per-drawing timeout is cut to 1.5 s.
+ */
+const HANG = `(() => {
+  if (document.documentElement.hasAttribute('data-ak-mermaid-renderer')) {
+    const post = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function (m, ...rest) { if (m && m.ready === true) return post.call(this, m, ...rest); };
+  } else window[Symbol.for('arksaw.docs-kit.mermaid.render-timeout')] = 1500;
+})();\n`;
 
 beforeAll(async () => {
   if (!existsSync(clientAssets.mermaid)) throw new Error(`${clientAssets.mermaid} is missing: run "npm run build" first`);
@@ -156,13 +168,23 @@ beforeAll(async () => {
       // Pages under /corp/: scripts sent with Cross-Origin-Resource-Policy: same-origin.
       const corp = p.startsWith('corp/');
       if (corp) p = p.slice('corp/'.length);
+      const hang = p.startsWith('hang/');
+      if (hang) p = p.slice('hang/'.length);
       if (p === '') p = 'index.html';
       const entry = site.files.get(p);
       if (!entry) return res.writeHead(404).end();
       let body: string | Buffer = entry.kind === 'text' ? entry.body : await readFile(entry.file);
       // The preview's one inline script (theme boot) is the preview's, not the host's.
       if (p.endsWith('.html')) body = String(body).replace(/<script>[\s\S]*?<\/script>/g, '');
-      res.writeHead(200, { 'Content-Type': entry.type, ...(open ? {} : { 'Content-Security-Policy': CSP }), ...(corp && p.endsWith('.js') ? { 'Cross-Origin-Resource-Policy': 'same-origin' } : {}) }).end(body);
+      if (hang && p.endsWith('mermaid.js')) body = HANG + String(body);
+      res
+        .writeHead(200, {
+          'Content-Type': entry.type,
+          'Cache-Control': 'no-store',
+          ...(open ? {} : { 'Content-Security-Policy': CSP }),
+          ...(corp && !corpFixed && p.endsWith('.js') ? { 'Cross-Origin-Resource-Policy': 'same-origin' } : {}),
+        })
+        .end(body);
     })();
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -555,6 +577,50 @@ describe('the Mermaid script', () => {
     expect(errors.length).toBeGreaterThan(0);
     for (const e of errors) expect(e).toMatch(/must be served without Cross-Origin-Resource-Policy/);
     expect(await page.evaluate(() => [...document.querySelectorAll('pre.ak-mermaid-source')].every((p) => !(p as HTMLElement).hidden))).toBe(true);
+    // The failed renderer's frame is gone, and a later run() starts a new one.
+    expect(await page.evaluate(() => document.querySelectorAll('iframe').length)).toBe(0);
+    corpFixed = true;
+    try {
+      await page.evaluate(() => (window as unknown as { arksawMermaid: { run: () => Promise<void> } }).arksawMermaid.run());
+      const states = await page.evaluate(() => [...document.querySelectorAll('figure.ak-mermaid')].map((f) => [f.getAttribute('data-ak-asset'), f.getAttribute('data-ak-mermaid')]));
+      expect(states).toContainEqual(['mermaid/flow', 'drawn']);
+      expect(states).toContainEqual(['mermaid/hand', 'drawn']);
+    } finally {
+      corpFixed = false;
+    }
     await page.close();
+  });
+
+  it('gives up on a drawing that never comes back, and restarts the renderer', async (ctx) => {
+    if (skip) return ctx.skip(skip);
+    const { page } = await open('hang/index.html');
+    await page.waitForFunction(() => [...document.querySelectorAll('figure.ak-mermaid')].every((f) => f.getAttribute('data-ak-mermaid') === 'failed'), null, { timeout: 30_000 });
+    const errors = await page.evaluate(() => [...document.querySelectorAll('.ak-mermaid-error')].map((e) => e.textContent));
+    expect(errors).toContain('This diagram could not be drawn: drawing took longer than 1.5 s');
+    // Each timed-out drawing took its frame with it; none is left behind.
+    expect(await page.evaluate(() => document.querySelectorAll('iframe').length)).toBe(0);
+    await page.close();
+  });
+
+  it('keeps only its box and label on the drawing\'s root, and contains its paint', async (ctx) => {
+    if (skip) return ctx.skip(skip);
+    const bundle = await esbuild({ entryPoints: [path.join(__dirname, '../../src/browser/sanitize.ts')], bundle: true, write: false, format: 'iife', globalName: 'akSanitize', target: 'es2020' });
+    const page = await browser!.newPage();
+    await page.goto(`${base}${OPEN}plain.html`);
+    await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+    const root = await page.evaluate(() => {
+      const { cleanDrawing } = (window as unknown as { akSanitize: typeof import('../../src/browser/sanitize') }).akSanitize;
+      const markup = '<svg id="r" viewBox="0 0 10 10" width="10" height="10" role="img" aria-roledescription="flowchart" class="flowchart" preserveAspectRatio="none" transform="translate(-500 -500) scale(40)" filter="url(#f)" clip-path="url(#c)" mask="url(#m)" x="-900" y="-900" opacity="0.5" fill="red" data-look="classic"><filter id="f"/><rect width="1" height="1" transform="scale(2)"/></svg>';
+      const clean = cleanDrawing(markup, '', 'r')!;
+      return { attrs: [...clean.svg.attributes].map((a) => a.name).sort(), rect: clean.svg.querySelector('rect')!.getAttribute('transform') };
+    });
+    expect(root.attrs).toEqual(['aria-roledescription', 'class', 'height', 'id', 'preserveAspectRatio', 'role', 'viewBox', 'width']);
+    // Inside the drawing, shapes keep their transforms.
+    expect(root.rect).toBe('scale(2)');
+    await page.close();
+    const drawn = await open('index.html');
+    await settled(drawn.page);
+    expect(await drawn.page.evaluate(() => getComputedStyle(document.querySelector('.ak-mermaid-diagram')!).contain)).toBe('paint');
+    await drawn.page.close();
   });
 });

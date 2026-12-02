@@ -88,6 +88,11 @@ const ROOT_PROPERTIES = new Set([
   'fill', 'stroke', 'color', 'font-family', 'font-size', 'font-style', 'font-weight', 'line-height',
   'max-width', 'background-color',
 ]);
+/**
+ * The attributes the drawing's root <svg> may keep: its box and its label. Nothing that moves,
+ * clips, filters or masks it (transform, filter, clip-path, mask, x/y...).
+ */
+const ROOT_ATTRIBUTES = new Set(['id', 'viewBox', 'width', 'height', 'role', 'class', 'style', 'preserveAspectRatio']);
 /** The data attributes Mermaid's CSS selects on; others are dropped (hosts key scripts on them). */
 const DATA_ATTRIBUTES = new Set(['data-look', 'data-color-id', 'data-et', 'data-edge']);
 /** Every class in a drawing gets this prefix, in the markup and in the drawing's CSS. */
@@ -166,6 +171,7 @@ export function cleanDrawing(markup: string, css: string, rootId: string, doc: D
       const aria = /^aria-(label|labelledby|describedby|hidden|roledescription)$/.test(attrName);
       const data = DATA_ATTRIBUTES.has(attrName);
       if (!attributes.has(attrName) && !aria && !data) continue;
+      if (el === source && !ROOT_ATTRIBUTES.has(attrName) && !aria) continue;
       if (attrName === 'style') {
         copyStyle(value, out, el === source);
         continue;
