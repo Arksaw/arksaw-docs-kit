@@ -4,7 +4,7 @@ This file is the interface between two codebases built in parallel:
 
 - **docs-kit** (`Arksaw/arksaw-docs-kit`, package `@arksaw/docs-kit`, binary `arksaw-docs`): the
   compiler, CLI and shared GitHub action.
-- **arksaw-site** (`Arksaw/arksaw-docs`; the app is still named arksaw-site): receives published bundles, compiles them with docs-kit
+- **arksaw-site** (`Arksaw/arksaw-docs`): receives published bundles, compiles them with docs-kit
   as a library, stores builds, serves pages and media.
 
 Anything not specified here is the owning side's decision. If something here turns out to be

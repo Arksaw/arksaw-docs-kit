@@ -153,7 +153,7 @@ export async function initCommand(ctx: Context, root: string, opts: InitOptions)
       '  npx arksaw-docs check                 # should report no problems',
       '  npx arksaw-docs serve                 # preview',
       '  npx arksaw-docs skills install        # Claude Code skills for writing these docs',
-      `Before the first publish, register this repository, branch (${branch}) and slug (${slug}) on the site; see the arksaw-docs-ci skill or docs/github-action.md in the kit.`,
+      `Before the first publish, register this repository, branch (${branch}) and slug (${slug}) on the site; see the arksaw-docs-ci skill or https://projects.arksaw.com/projects/arksaw-docs/docs/publishing/publishing-from-ci.`,
       '',
     ].join('\n'),
   );

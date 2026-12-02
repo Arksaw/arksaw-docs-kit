@@ -10,7 +10,7 @@ inputs:
   publish:
     description: >-
       "true" to publish after a clean check. Pass true only for pushes to the registered branch
-      (see docs/github-action.md for an expression that does this).
+      (see https://projects.arksaw.com/projects/arksaw-docs/docs/publishing/publishing-from-ci for an expression that does this).
     required: false
     default: 'false'
   working-directory:

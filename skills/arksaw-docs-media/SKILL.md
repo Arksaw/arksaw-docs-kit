@@ -149,4 +149,4 @@ Generate the API's OpenAPI 3.0 or 3.1 document (YAML or JSON) and show it on a p
 
 ## Reference
 
-Documented in the docs-kit repository (`Arksaw/arksaw-docs-kit`) at `docs/format/media.md`, published at https://projects.arksaw.com/projects/docs-kit/docs/format/media once the kit's own docs are published. The repository copy always exists.
+Documented at https://projects.arksaw.com/projects/arksaw-docs/docs/format/media and https://projects.arksaw.com/projects/arksaw-docs/docs/format/diagrams; the source is `docs/format/` in the `Arksaw/arksaw-docs` repository.
