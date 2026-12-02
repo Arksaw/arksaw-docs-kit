@@ -2,10 +2,11 @@
 // every page and update through renderHtml, with a resolver that points at local files.
 
 import path from 'node:path';
+import { clientAssets } from '../client-assets';
 import { contentCss } from '../content-css';
 import { isFile } from '../compiler/media';
 import { renderHtml } from '../render';
-import type { AssetRef, Build, Diagnostic, NavSection, ResolvedMedia, Resolver } from '../types';
+import type { AssetRef, Build, Diagnostic, NavSection, PageFeature, ResolvedMedia, Resolver } from '../types';
 import { escapeHtml, formatDiagnostic } from '../util';
 import { pageShell, siteCss, siteJs } from './chrome';
 
@@ -17,6 +18,8 @@ export interface Site {
 
 export interface SiteOptions {
   liveReload?: boolean;
+  /** The Mermaid browser script to serve. Default clientAssets.mermaid. */
+  mermaidScript?: string;
 }
 
 const posix = path.posix;
@@ -71,11 +74,19 @@ export async function buildSite(build: Build, root: string, options: SiteOptions
   const files = new Map<string, SiteEntry>();
   files.set('_assets/site.css', { kind: 'text', body: `${siteCss}\n${contentCss}\n`, type: mimeOf('x.css') });
   files.set('_assets/site.js', { kind: 'text', body: siteJs, type: mimeOf('x.js') });
+  // The host's script for Mermaid figures, served from the same origin as the pages, as the
+  // site does. Missing only in a kit checkout that has not been built.
+  const needsMermaid = [...build.pages, ...build.updates].some((p) => p.features.includes('mermaid'));
+  const scriptFile = options.mermaidScript ?? clientAssets.mermaid;
+  const mermaidScript = needsMermaid && (await isFile(scriptFile));
+  if (mermaidScript) files.set('_assets/mermaid.js', { kind: 'file', file: scriptFile, type: mimeOf('x.js') });
 
   // Media: the local file when there is one (the original beside a pointer counts), else a
-  // placeholder that says the file lives on projects.arksaw.com.
+  // placeholder that says the file lives on projects.arksaw.com. Diagrams, Mermaid and OpenAPI
+  // are already in the page HTML.
   const media = new Map<string, { url: string; asset: AssetRef; local: boolean }>();
   for (const asset of build.assets) {
+    if (asset.kind !== 'image' && asset.kind !== 'video') continue;
     if (media.has(asset.sha256)) continue;
     const abs = path.join(root, asset.sourcePath);
     if (await isFile(abs)) {
@@ -149,8 +160,9 @@ export async function buildSite(build: Build, root: string, options: SiteOptions
       .join('')}</ul></div>`;
   };
 
-  const shell = (from: string, title: string, description: string, nav: string, body: string, pager: string, toc: string) =>
+  const shell = (from: string, title: string, description: string, nav: string, body: string, pager: string, toc: string, features: PageFeature[] = []) =>
     pageShell({
+      scripts: features.includes('mermaid') && mermaidScript ? [relativeHref(from, '_assets/mermaid.js')] : [],
       title: escapeHtml(title),
       description: escapeHtml(description),
       siteName: escapeHtml(siteName),
@@ -181,7 +193,7 @@ export async function buildSite(build: Build, root: string, options: SiteOptions
     const pager = pagerLinks.length ? `<nav class="pager" aria-label="Previous and next pages">\n${pagerLinks.join('\n')}\n</nav>` : '';
     const body = `${banner(page.sourcePath)}<article class="ak-content">\n${renderHtml(page.html, resolverFor(file))}</article>`;
     const title = page.path === '' ? siteName : `${page.title} · ${siteName}`;
-    files.set(file, { kind: 'text', type: mimeOf(file), body: shell(file, title, page.summary, navHtml(file, page.path), body, pager, tocHtml(page.headings)) });
+    files.set(file, { kind: 'text', type: mimeOf(file), body: shell(file, title, page.summary, navHtml(file, page.path), body, pager, tocHtml(page.headings), page.features) });
   }
 
   if (hasUpdates) {
@@ -200,7 +212,7 @@ export async function buildSite(build: Build, root: string, options: SiteOptions
       const meta = `<p class="update-meta">${u.date}${u.tags.length ? ` · ${u.tags.map(escapeHtml).join(', ')}` : ''}</p>`;
       const withMeta = html.replace(/(<h1>[\s\S]*?<\/h1>\n?)/, `$1${meta}`);
       const body = `${banner(u.sourcePath)}<article class="ak-content">\n${withMeta === html ? meta + html : withMeta}</article>`;
-      files.set(file, { kind: 'text', type: mimeOf(file), body: shell(file, `${u.title} · ${siteName}`, u.summary, navHtml(file, null), body, '', tocHtml(u.headings)) });
+      files.set(file, { kind: 'text', type: mimeOf(file), body: shell(file, `${u.title} · ${siteName}`, u.summary, navHtml(file, null), body, '', tocHtml(u.headings), u.features) });
     }
   }
   return { files };

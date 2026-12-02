@@ -1,6 +1,6 @@
 {
   "name": "@arksaw/docs-kit",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Documentation compiler, CLI and GitHub action for Arksaw project docs.",
   "private": true,
   "license": "UNLICENSED",
@@ -23,7 +23,19 @@
         "default": "./dist/index.cjs"
       }
     },
-    "./package.json": "./package.json"
+    "./client": {
+      "import": {
+        "types": "./dist/client.d.mts",
+        "default": "./dist/client.mjs"
+      },
+      "require": {
+        "types": "./dist/client.d.ts",
+        "default": "./dist/client.cjs"
+      }
+    },
+    "./package.json": "./package.json",
+    "./mermaid.js": "./dist/browser/mermaid.js",
+    "./THIRD_PARTY_NOTICES.txt": "./dist/browser/THIRD_PARTY_NOTICES.txt"
   },
   "bin": {
     "arksaw-docs": "./dist/cli.cjs"
@@ -39,11 +51,12 @@
   "scripts": {
     "build": "tsup",
     "prepare": "tsup",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.browser.json",
     "lint": "eslint .",
-    "test": "vitest run",
+    "test": "vitest run && vitest run --config vitest.browser.config.ts",
     "test:watch": "vitest",
-    "check:docs": "node dist/cli.cjs check"
+    "check:docs": "node dist/cli.cjs check",
+    "test:browser": "vitest run --config vitest.browser.config.ts"
   },
   "dependencies": {
     "commander": "^14.0.3",
@@ -60,7 +73,10 @@
     "@eslint/js": "^10.0.1",
     "@types/markdown-it": "^14.1.2",
     "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
     "eslint": "^10.16.0",
+    "mermaid": "12.3.0",
+    "playwright": "1.65.1",
     "tsup": "^9.0.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.46.0",

@@ -62,15 +62,16 @@ Inline ![second](q.png) image.
       'docs/q.png': PNG2,
       'docs/v.mp4.ref': POINTER,
     });
-    // The missing image is an error and has no placeholder; the diagram is not an asset.
+    // The missing image is an error and has no placeholder; the diagram is an asset too.
     expect(build.diagnostics.map((d) => d.code)).toEqual(['media.missing']);
+    expect(asset(build, 'docs/d.svg').usages).toEqual([{ in: 'page', path: '', alt: 'Diagram', caption: 'Not an asset', index: 0 }]);
     expect(asset(build, 'docs/p.png').usages).toEqual([
-      { in: 'page', path: '', alt: 'First', caption: 'One', index: 0 },
-      { in: 'page', path: '', alt: 'Again', caption: 'Two', index: 3 },
+      { in: 'page', path: '', alt: 'First', caption: 'One', index: 1 },
+      { in: 'page', path: '', alt: 'Again', caption: 'Two', index: 4 },
     ]);
-    expect(asset(build, 'docs/v.mp4').usages).toEqual([{ in: 'page', path: '', alt: 'Video alt', caption: 'Clip', index: 1 }]);
+    expect(asset(build, 'docs/v.mp4').usages).toEqual([{ in: 'page', path: '', alt: 'Video alt', caption: 'Clip', index: 2 }]);
     // An image inside a paragraph is shown without its caption, and records none.
-    expect(asset(build, 'docs/q.png').usages).toEqual([{ in: 'page', path: '', alt: 'second', caption: '', index: 2 }]);
+    expect(asset(build, 'docs/q.png').usages).toEqual([{ in: 'page', path: '', alt: 'second', caption: '', index: 3 }]);
   });
 
   it('records each gallery image with its own caption, not the gallery caption', async () => {
@@ -148,17 +149,16 @@ Inline ![second](q.png) image.
     expect(html).not.toContain('<bracketed>');
   });
 
-  it('treats identical content at two paths as one asset with both uses', async () => {
+  it('keeps identical content under two names as two assets, one per slug', async () => {
     const build = await compile({
-      'docs/index.md': '# Home\n\n![A](a/p.png "From a")\n\n![B](b/p.png "From b")\n',
+      'docs/index.md': '# Home\n\n![A](a/p.png "From a")\n\n![B](b/q.png "From b")\n',
       'docs/a/p.png': PNG,
-      'docs/b/p.png': PNG,
+      'docs/b/q.png': PNG,
     });
-    expect(build.assets).toHaveLength(1);
-    expect(build.assets[0]).toMatchObject({ sha256: sha(PNG), sourcePath: 'docs/a/p.png' });
-    expect(build.assets[0]!.usages.map((u) => [u.caption, u.index])).toEqual([
-      ['From a', 0],
-      ['From b', 1],
+    expect(build.ok).toBe(true);
+    expect(build.assets.map((a) => [a.slug, a.sha256, a.usages.map((u) => [u.caption, u.index])])).toEqual([
+      ['p', sha(PNG), [['From a', 0]]],
+      ['q', sha(PNG), [['From b', 1]]],
     ]);
   });
 });

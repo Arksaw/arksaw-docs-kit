@@ -8,6 +8,9 @@ export interface Context {
   err: (text: string) => void;
   /** True when stderr is a terminal (progress bars redraw in place). */
   tty: boolean;
+  /** True when stdout is a terminal, and its width (read commands colour and wrap only then). */
+  outTty?: boolean;
+  columns?: number;
   fetch: typeof fetch;
   /** Milliseconds; tests shorten it. */
   sleep: (ms: number) => Promise<void>;
@@ -29,6 +32,8 @@ export function defaultContext(): Context {
     out: (t) => process.stdout.write(t),
     err: (t) => process.stderr.write(t),
     tty: Boolean(process.stderr.isTTY),
+    outTty: Boolean(process.stdout.isTTY),
+    columns: process.stdout.isTTY ? process.stdout.columns : undefined,
     fetch: globalThis.fetch.bind(globalThis),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };

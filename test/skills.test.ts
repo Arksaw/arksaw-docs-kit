@@ -37,10 +37,10 @@ function ctxFor(cwd: string): Captured {
 }
 
 const repo = path.resolve(__dirname, '..');
-const NAMES = ['arksaw-docs-ci', 'arksaw-docs-media', 'arksaw-docs-review', 'arksaw-docs-setup', 'arksaw-docs-update', 'arksaw-docs-write'];
+const NAMES = ['arksaw-docs-ci', 'arksaw-docs-media', 'arksaw-docs-read', 'arksaw-docs-review', 'arksaw-docs-setup', 'arksaw-docs-update', 'arksaw-docs-write'];
 
 describe('shipped skills', () => {
-  it('are the six skills, each with valid front matter', async () => {
+  it('are the seven skills, each with valid front matter', async () => {
     const dirs = (await readdir(path.join(repo, 'skills'))).sort();
     expect(dirs).toEqual(NAMES);
     for (const name of dirs) {

@@ -32,6 +32,10 @@ runs:
 
     - name: Build docs-kit
       shell: bash
+      env:
+        # check and publish need only the compiler and CLI, not the Mermaid browser script.
+        ARKSAW_DOCS_SKIP_BROWSER: '1'
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       run: |
         cd "$GITHUB_ACTION_PATH"
         npm ci --no-audit --no-fund --loglevel=error

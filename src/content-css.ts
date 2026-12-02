@@ -79,6 +79,68 @@ export const contentCss = String.raw`
   font-size: 0.9rem; text-align: center; box-sizing: border-box;
 }
 
+.ak-content .ak-mermaid .ak-mermaid-diagram { overflow: auto; contain: paint; isolation: isolate; position: relative; }
+.ak-content .ak-mermaid .ak-mermaid-diagram > svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.ak-content .ak-mermaid .ak-mermaid-source { white-space: pre; }
+.ak-content .ak-mermaid-error { margin: 0 0 0.5em; font-size: 0.88rem; color: var(--ak-c-warn); }
+
+.ak-content .ak-openapi { margin: 1.6em 0; }
+.ak-content .ak-openapi-caption { color: var(--ak-muted); font-size: 0.88rem; }
+.ak-content .ak-api-info { padding: 12px 16px; border: 1px solid var(--ak-c-rule); border-radius: 8px; background: var(--ak-c-soft); margin: 0 0 1.5em; }
+.ak-content .ak-api-info > :last-child { margin-bottom: 0; }
+.ak-content .ak-api-title { font-size: 1.1rem; }
+.ak-content .ak-api-badge, .ak-content .ak-api-flag {
+  display: inline-block; font-size: 0.75rem; font-weight: 600; line-height: 1.4; padding: 0 0.5em;
+  border: 1px solid var(--ak-c-rule); border-radius: 999px; color: var(--ak-muted); vertical-align: 0.1em;
+}
+.ak-content .ak-api-deprecated { color: var(--ak-c-warn); border-color: currentColor; }
+.ak-content .ak-api-label { font-weight: 600; font-size: 0.9rem; margin: 0.8em 0 0.3em; }
+.ak-content .ak-api-servers, .ak-content .ak-api-security { margin-top: 0; }
+.ak-content .ak-api-op { margin: 0 0 2.4em; }
+.ak-content .ak-api-op > h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2em 0.5em; }
+.ak-content .ak-api-method {
+  --ak-c-method: var(--ak-muted);
+  display: inline-block; min-width: 4.2em; text-align: center; font-family: var(--ak-font-mono); font-size: 0.78rem; font-weight: 700;
+  letter-spacing: 0.03em; padding: 0.15em 0.5em; border-radius: 4px; color: var(--ak-c-method);
+  background: color-mix(in srgb, var(--ak-c-method) 14%, var(--ak-bg)); border: 1px solid color-mix(in srgb, var(--ak-c-method) 40%, var(--ak-bg));
+}
+.ak-content .ak-api-method-get { --ak-c-method: color-mix(in srgb, #0969da 75%, var(--ak-fg)); }
+.ak-content .ak-api-method-post { --ak-c-method: color-mix(in srgb, #1a7f37 75%, var(--ak-fg)); }
+.ak-content .ak-api-method-put, .ak-content .ak-api-method-patch { --ak-c-method: color-mix(in srgb, #9a6700 75%, var(--ak-fg)); }
+.ak-content .ak-api-method-delete { --ak-c-method: color-mix(in srgb, #cf222e 75%, var(--ak-fg)); }
+.ak-content .ak-api-path { font-size: 0.95em; background: none; padding: 0; overflow-wrap: anywhere; }
+.ak-content .ak-api-summary { font-weight: 400; color: var(--ak-muted); }
+.ak-content .ak-api-flags, .ak-content .ak-api-auth { font-size: 0.88rem; color: var(--ak-muted); }
+.ak-content h4.ak-api-section { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ak-muted); margin: 1.4em 0 0.5em; }
+.ak-content .ak-api-table caption { text-align: left; font-weight: 600; font-size: 0.85rem; padding: 0 0 0.3em; }
+.ak-content .ak-api-table td > p { margin: 0 0 0.4em; }
+.ak-content .ak-api-table td > :last-child { margin-bottom: 0; }
+.ak-content .ak-api-required { font-size: 0.75rem; font-weight: 600; color: var(--ak-c-warn); }
+.ak-content .ak-api-type { font-family: var(--ak-font-mono); font-size: 0.85em; color: var(--ak-muted); }
+.ak-content .ak-api-meta { font-size: 0.85rem; color: var(--ak-muted); }
+.ak-content .ak-api-response { margin: 0 0 1em; padding: 0 0 0 12px; border-left: 3px solid var(--ak-c-rule); }
+.ak-content .ak-api-response-head { margin: 0 0 0.4em; }
+.ak-content .ak-api-status { font-family: var(--ak-font-mono); font-weight: 700; margin-right: 0.3em; }
+.ak-content .ak-api-status-2xx { color: color-mix(in srgb, #1a7f37 75%, var(--ak-fg)); }
+.ak-content .ak-api-status-4xx, .ak-content .ak-api-status-5xx { color: color-mix(in srgb, #cf222e 75%, var(--ak-fg)); }
+.ak-content .ak-api-media { margin: 0.5em 0 1em; }
+.ak-content .ak-api-media-type { margin: 0 0 0.3em; font-size: 0.85rem; }
+.ak-content .ak-api-schema-type { margin: 0 0 0.3em; }
+.ak-content .ak-api-props { list-style: none; padding-left: 0; margin: 0.3em 0 0.6em; }
+.ak-content .ak-api-props .ak-api-props, .ak-content .ak-api-props .ak-api-combo, .ak-content .ak-api-props .ak-api-items { padding-left: 14px; border-left: 1px dashed var(--ak-c-rule); margin-left: 4px; }
+.ak-content .ak-api-props > li { margin: 0 0 0.5em; }
+.ak-content .ak-api-props > li > p, .ak-content .ak-api-props .ak-api-desc > p { margin: 0.1em 0 0.3em; font-size: 0.92rem; }
+.ak-content .ak-api-name { font-weight: 600; }
+.ak-content .ak-api-combo > ol { padding-left: 1.4em; }
+.ak-content .ak-api-md-heading { font-weight: 600; }
+.ak-content .ak-api-example { font-size: 0.82rem; max-height: 28rem; }
+.ak-content .ak-api-schema { margin: 0 0 1.8em; }
+.ak-content .ak-api-schema-title { font-size: 0.85rem; font-style: italic; color: var(--ak-muted); }
+.ak-content .ak-api-callback { margin: 0 0 1em; padding-left: 12px; border-left: 3px solid var(--ak-c-rule); }
+.ak-content .ak-api-callback-title { font-weight: 600; }
+.ak-content .ak-api-example:focus-visible { outline: 2px solid var(--ak-accent); outline-offset: 2px; }
+.ak-content .ak-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
 .ak-content .ak-section-contents { padding-left: 1.2em; }
 .ak-content .ak-section-contents .ak-section-contents { margin: 0.3em 0 0.5em; }
 

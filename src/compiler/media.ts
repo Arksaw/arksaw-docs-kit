@@ -29,6 +29,44 @@ export function mediaType(file: string): { kind: 'image' | 'video'; mimeType: st
   return MEDIA_TYPES[path.extname(file).toLowerCase()];
 }
 
+/**
+ * An asset's slug (CONTRACT.md section 2): the file name without its extension, with accents
+ * removed (Unicode NFKD, combining marks dropped: "Résumé" is "resume"), lower-cased, each run of
+ * characters outside [a-z0-9] replaced by one hyphen, leading and trailing hyphens removed. null
+ * (asset.slug.invalid) when nothing is left, or when the name has letters or digits that have no
+ * a-z or 0-9 form ("日本", "straße"), which would otherwise vanish from the slug. Folders in the
+ * argument are ignored. An id (a fenced Mermaid block's) is used as it is: pass it with no
+ * extension; it is valid only when it comes back unchanged.
+ */
+export function assetSlug(fileNameOrId: string): string | null {
+  const base = fileNameOrId.slice(fileNameOrId.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  const stem = (dot > 0 ? base.slice(0, dot) : base).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  if (/[^\x00-\x7f]/.test(stem.replace(/[^\p{L}\p{N}]/gu, ''))) return null;
+  const slug = stem.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return slug || null;
+}
+
+/** Assets that are text files in the bundle, which the compiler reads itself. */
+export const TEXT_ASSET_TYPES: Record<string, { kind: 'diagram' | 'mermaid' | 'openapi'; mimeType: string }> = {
+  '.svg': { kind: 'diagram', mimeType: 'image/svg+xml' },
+  '.mmd': { kind: 'mermaid', mimeType: 'text/vnd.mermaid' },
+  '.yaml': { kind: 'openapi', mimeType: 'application/yaml' },
+  '.yml': { kind: 'openapi', mimeType: 'application/yaml' },
+  '.json': { kind: 'openapi', mimeType: 'application/json' },
+};
+
+export function textAssetType(file: string): { kind: 'diagram' | 'mermaid' | 'openapi'; mimeType: string } | undefined {
+  return TEXT_ASSET_TYPES[path.extname(file).toLowerCase()];
+}
+
+/** Largest text asset (diagram, Mermaid file, OpenAPI document) the compiler reads. */
+export const MAX_TEXT_ASSET_BYTES = 5 * 1024 * 1024;
+
+export type TextLookup =
+  | { ok: true; text: string; sha256: string; bytes: number }
+  | { ok: false; code: string; message: string };
+
 export interface Pointer {
   asset: string;
   sha256: string;
@@ -113,7 +151,34 @@ export type MediaLookup =
  */
 export class MediaResolver {
   private readonly cache = new Map<string, Promise<MediaLookup>>();
+  private readonly textCache = new Map<string, Promise<TextLookup>>();
   constructor(private readonly root: string) {}
+
+  /** Read a text asset (diagram, Mermaid file, OpenAPI document) once per compile. */
+  text(rel: string): Promise<TextLookup> {
+    let p = this.textCache.get(rel);
+    if (!p) {
+      p = this.loadText(rel);
+      this.textCache.set(rel, p);
+    }
+    return p;
+  }
+
+  private async loadText(rel: string): Promise<TextLookup> {
+    const abs = path.join(this.root, rel);
+    if (!(await isFile(abs))) return { ok: false, code: 'media.missing', message: `${rel} does not exist` };
+    const info = await stat(abs);
+    if (info.size > MAX_TEXT_ASSET_BYTES) {
+      return { ok: false, code: 'media.too_large', message: `${rel} is ${(info.size / 1024 / 1024).toFixed(1)} MB; text assets may be at most ${MAX_TEXT_ASSET_BYTES / 1024 / 1024} MB` };
+    }
+    const buffer = await readFile(abs);
+    return {
+      ok: true,
+      text: buffer.toString('utf8'),
+      sha256: createHash('sha256').update(buffer).digest('hex'),
+      bytes: buffer.length,
+    };
+  }
 
   /** `rel` is the project-relative POSIX path of the media file a page references. */
   lookup(rel: string): Promise<MediaLookup> {
@@ -132,7 +197,7 @@ export class MediaResolver {
       return {
         ok: false,
         code: 'media.unsupported',
-        message: `unsupported media type ${ext} for ${rel}; images: ${Object.keys(MEDIA_TYPES).filter((e) => MEDIA_TYPES[e]!.kind === 'image').join(' ')}; videos: ${Object.keys(MEDIA_TYPES).filter((e) => MEDIA_TYPES[e]!.kind === 'video').join(' ')}`,
+        message: `unsupported media type ${ext} for ${rel}; images: ${Object.keys(MEDIA_TYPES).filter((e) => MEDIA_TYPES[e]!.kind === 'image').join(' ')}; videos: ${Object.keys(MEDIA_TYPES).filter((e) => MEDIA_TYPES[e]!.kind === 'video').join(' ')}; diagrams: .svg; Mermaid: .mmd; OpenAPI (with ::openapi): .yaml .yml .json`,
       };
     }
     const abs = path.join(this.root, rel);
@@ -153,6 +218,7 @@ export class MediaResolver {
         asset: {
           sha256: pointer.sha256,
           kind: pointer.kind,
+          slug: assetSlug(rel) ?? '',
           mimeType: pointerType.mimeType,
           bytes: pointer.bytes,
           sourcePath: rel,
@@ -177,6 +243,7 @@ export class MediaResolver {
       asset: {
         sha256: await sha256File(abs),
         kind: type.kind,
+        slug: assetSlug(rel) ?? '',
         mimeType: type.mimeType,
         bytes: info.size,
         sourcePath: rel,

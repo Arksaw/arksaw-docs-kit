@@ -51,7 +51,7 @@ nav_order: 3
 - **Code:** fenced blocks with a language (`sh`, `yaml`, `json`, `python`...).
 - **Section index pages:** put `::toc` on its own line under the title; it becomes the list of the section's pages with their summaries. Never write that list by hand.
 - **No raw HTML:** it shows as text. Use the directives instead (`::toc`, `::video{...}`, `:::gallery`).
-- **Images and video:** see the `arksaw-docs-media` skill.
+- **Images, video, diagrams, Mermaid and OpenAPI:** see the `arksaw-docs-media` skill. Name media files for what they show: the file name is the item's slug and its history on the site, so renaming starts it over.
 
 ## Everything here is public
 
@@ -70,7 +70,8 @@ If a page cannot make its point without one of these, it does not belong in the 
 A page that explains how something works, or how to use it, pairs its text with something to look at. Choose by what is being explained:
 
 - **A screen or a UI state** gets a screenshot of exactly that state (see the `arksaw-docs-media` skill).
-- **A flow, pipeline or decision** gets an SVG diagram.
+- **A flow, pipeline or decision** gets a diagram: Mermaid when it is boxes and arrows that change with the code, an SVG when the drawing itself matters (see the `arksaw-docs-media` skill for which).
+- **An HTTP API** gets an OpenAPI reference page (`::openapi{src="api/openapi.yaml"}`), generated from the code; other pages link to its operations instead of repeating them.
 - **A calculation or rule** gets a worked example: realistic made-up inputs in a table, the steps, and the result, using the same names the product shows.
 - **Command-line use** gets the command and its output as a fenced code block, never a picture of a terminal.
 
