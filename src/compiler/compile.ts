@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { AssetRef, Build, CompileOptions, DocPage, Heading, Manifest, NavNode, NavSection, PageFeature, Update } from '../types';
 import { FORMAT_VERSION } from '../types';
 import { compareStrings, compareTuples, Diagnostics, escapeHtml, humanize, isIsoDate, SLUG, slugify, unescapeHtml } from '../util';
@@ -169,7 +169,13 @@ class Compiler {
   /** Alt text and caption of figures that are not placeholders, by data-ak-u marker. */
   private readonly notes: { alt: string; caption: string; key: string; sha256: string }[] = [];
   /** Each OpenAPI file rendered once (CONTRACT.md section 4). */
-  private readonly openApiCache = new Map<string, { html: string; problems: OpenApiProblem[]; headings: { level: 2 | 3; id: string; text: string }[] }>();
+  /**
+   * Each OpenAPI file rendered once: HTML with a placeholder where each heading id goes, the
+   * headings in order with the id each gets on a page where none collides, and the problems.
+   */
+  private readonly openApiCache = new Map<string, { template: string; problems: OpenApiProblem[]; headings: { level: 2 | 3; id: string; base: string; text: string }[] }>();
+  /** Placeholder ids in a cached rendering: `akid<nonce>n<index>z`; the nonce keeps spec text from forging one. */
+  private readonly idNonce = randomBytes(8).toString('hex');
   private openApiChars = 0;
   private pageChars = 0;
   private sections = new Map<string, Section>();
@@ -935,35 +941,27 @@ class Compiler {
         continue;
       }
       const bodyLine = tok.map?.[0] ?? 0;
-      // Each file is rendered once, with ids unique within it; a page reuses that rendering unless
-      // one of its ids is already taken on the page, when it is rendered again for that page.
+      // Each file is parsed and rendered once, with placeholder ids. A page substitutes the ids:
+      // those unique within the file, or, when one is already taken on the page, ids made unique
+      // on the page too. Nothing is rendered again per page.
       let cached = this.openApiCache.get(rel);
       if (!cached) {
         const taken = new Set<string>();
-        const headings: { level: 2 | 3; id: string; text: string }[] = [];
-        const rendered = renderOpenApi(result.text, (level, text, preferred) => {
+        const headings: { level: 2 | 3; id: string; base: string; text: string }[] = [];
+        const out = renderOpenApi(result.text, (level, text, preferred) => {
           const base = slugify(preferred || text);
           let id = base;
           for (let n = 1; taken.has(id); n++) id = `${base}-${n}`;
           taken.add(id);
-          headings.push({ level, id, text });
-          return id;
+          headings.push({ level, id, base, text });
+          return `akid${this.idNonce}n${headings.length - 1}z`;
         });
-        cached = { html: rendered.html, problems: rendered.problems, headings };
+        cached = { template: out.html, problems: out.problems, headings };
         this.openApiCache.set(rel, cached);
       }
-      let added: HeadingInfo[] = cached.headings.map((h) => ({ ...h, line: bodyLine, generated: true }));
-      let rendered = { html: cached.html, problems: cached.problems };
-      if (added.some((h) => src.ids.has(h.id))) {
-        added = [];
-        rendered = renderOpenApi(result.text, (level, text, preferred) => {
-          const base = slugify(preferred || text);
-          let id = base;
-          for (let n = 1; src.ids.has(id) || added.some((h) => h.id === id); n++) id = `${base}-${n}`;
-          added.push({ level, id, text, line: bodyLine, generated: true });
-          return id;
-        });
-      }
+      const template = cached.template;
+      const headings = cached.headings;
+      const rendered = { problems: cached.problems };
       for (const e of rendered.problems) {
         const seen = `${rel}\0${e.code}\0${e.line ?? 0}\0${e.message}`;
         if (this.duplicates.has(seen)) continue;
@@ -977,9 +975,11 @@ class Compiler {
       }
       const loaded = await this.textAsset(src, rel, line);
       if (!loaded) continue;
-      // Budgets: a page's references, and all references in the project.
-      if (pageChars + rendered.html.length > MAX_PAGE_HTML || this.openApiChars + rendered.html.length > MAX_PROJECT_HTML / 2) {
-        const project = this.openApiChars + rendered.html.length > MAX_PROJECT_HTML / 2;
+      // Budgets: a page's references, and all references in the project. Checked on the template,
+      // before any per-page work (ids differ from their placeholders by a few characters at most).
+      const size = template.length;
+      if (pageChars + size > MAX_PAGE_HTML || this.openApiChars + size > MAX_PROJECT_HTML / 2) {
+        const project = this.openApiChars + size > MAX_PROJECT_HTML / 2;
         this.diags.error(
           project ? 'project.too_large' : 'page.too_large',
           project
@@ -990,15 +990,27 @@ class Compiler {
         );
         continue;
       }
-      pageChars += rendered.html.length;
-      this.openApiChars += rendered.html.length;
+      let ids = headings.map((h) => h.id);
+      if (ids.some((id) => src.ids.has(id))) {
+        const used = new Set<string>();
+        ids = headings.map((h) => {
+          let id = h.base;
+          for (let n = 1; src.ids.has(id) || used.has(id); n++) id = `${h.base}-${n}`;
+          used.add(id);
+          return id;
+        });
+      }
+      const html = template.replace(new RegExp(`akid${this.idNonce}n(\\d+)z`, 'g'), (_m, i: string) => escapeHtml(ids[Number(i)]!));
+      const added: HeadingInfo[] = headings.map((h, i) => ({ level: h.level, id: ids[i]!, text: h.text, line: bodyLine, generated: true }));
+      pageChars += html.length;
+      this.openApiChars += html.length;
       for (const h of added) src.ids.add(h.id);
       const at = src.headings.findIndex((h) => h.line > bodyLine);
       src.headings.splice(at < 0 ? src.headings.length : at, 0, ...added);
       const caption = (meta.attrs.caption ?? '').trim();
       meta.html =
         `<section class="ak-openapi"${this.assetAttrs(loaded.asset, '', caption)}>` +
-        `${caption ? `<p class="ak-openapi-caption">${escapeHtml(caption)}</p>` : ''}${rendered.html}</section>\n`;
+        `${caption ? `<p class="ak-openapi-caption">${escapeHtml(caption)}</p>` : ''}${html}</section>\n`;
     }
   }
 

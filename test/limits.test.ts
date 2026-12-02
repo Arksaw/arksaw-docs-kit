@@ -138,4 +138,22 @@ describe('diagnostic limits', () => {
     expect(mine.find((d) => d.code === 'diagnostics.truncated')).toMatchObject({ severity: 'error' });
     expect(b.ok).toBe(false);
   });
+  it('a large OpenAPI file on many pages whose own headings collide with its ids', async () => {
+    let spec = 'openapi: 3.1.0\ninfo: {title: T, version: "1"}\npaths:\n';
+    for (let i = 0; i < 3000; i++) spec += `  /p${i}:\n    get: {summary: "Op ${i}", responses: {"200": {description: ok}}}\n`;
+    const files: Record<string, string> = { 'docs/spec.yaml': spec };
+    const pages = 40;
+    for (let i = 0; i < pages; i++) files[`docs/p${i}.md`] = `# P\n\n## Operations\n\n::openapi{src="spec.yaml"}\n`;
+    const b = await timed(3000, () => compile(files));
+    // The project budget stops the later pages; it is checked before any per-page work.
+    expect(codes(b)).toEqual(['project.too_large']);
+    const page = html(b, 'p1');
+    expect(page.length).toBeGreaterThan(500_000);
+    const ids = [...page.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]!);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain('operations');
+    expect(ids).toContain('operations-1');
+    expect(page).not.toMatch(/akid[0-9a-f]+n\d+z/);
+    for (const m of page.matchAll(/ href="#([^"]+)"/g)) expect(ids).toContain(m[1]);
+  });
 });
