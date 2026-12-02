@@ -92,16 +92,26 @@ export const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 /** Most diagnostics kept for one file, and for one compile. */
 export const MAX_DIAGNOSTICS_PER_FILE = 100;
 export const MAX_DIAGNOSTICS = 2000;
+/** Most per-file "diagnostics.truncated" summaries; files past this share one. */
+export const MAX_TRUNCATED_SUMMARIES = 100;
 
 /**
  * Collects diagnostics for one compile. Untrusted files can produce one diagnostic per item, so
- * the list is capped per file and overall; what is dropped is summarised by one
- * "diagnostics.truncated" diagnostic per file, an error when any dropped one was, so the build's
- * ok stays right. Callers pass lines lazily (a function) where finding one costs a lookup.
+ * the list is capped per file and overall. An error past a cap takes the place of a warning (of
+ * the same file when that file is full, of any file when the compile is), so warnings never hide
+ * errors. What is dropped is summarised by one "diagnostics.truncated" diagnostic per file, an
+ * error when any dropped one was, so the build's ok stays right; past MAX_TRUNCATED_SUMMARIES
+ * files, the rest share one summary. Callers pass lines lazily (a function) where finding one
+ * costs a lookup.
  */
 export class Diagnostics {
-  readonly list: Diagnostic[] = [];
+  /** Kept diagnostics, in order; null where a warning gave its place to an error. */
+  private readonly kept: (Diagnostic | null)[] = [];
+  private size = 0;
   private readonly perFile = new Map<string, number>();
+  /** Positions in `kept` of warnings, per file and overall, newest last (some may be gone). */
+  private readonly warningsIn = new Map<string, number[]>();
+  private readonly warnings: number[] = [];
   private readonly dropped = new Map<string, { count: number; error: boolean }>();
 
   error(code: string, message: string, file: string, line?: number | (() => number | undefined)): void {
@@ -112,35 +122,76 @@ export class Diagnostics {
     this.add('warning', code, message, file, line);
   }
 
-  add(severity: Diagnostic['severity'], code: string, message: string, file: string, line?: number | (() => number | undefined)): void {
-    const n = this.perFile.get(file) ?? 0;
-    if (n >= MAX_DIAGNOSTICS_PER_FILE || this.list.length >= MAX_DIAGNOSTICS) {
-      const d = this.dropped.get(file) ?? { count: 0, error: false };
-      d.count++;
-      d.error ||= severity === 'error';
-      this.dropped.set(file, d);
-      return;
+  private drop(file: string, error: boolean): void {
+    const d = this.dropped.get(file) ?? { count: 0, error: false };
+    d.count++;
+    d.error ||= error;
+    this.dropped.set(file, d);
+  }
+
+  /** Removes the newest kept warning listed in `from`; false when there is none. */
+  private evict(from: number[] | undefined): boolean {
+    while (from?.length) {
+      const i = from.pop()!;
+      const d = this.kept[i];
+      if (!d) continue;
+      this.kept[i] = null;
+      this.size--;
+      this.perFile.set(d.file, this.perFile.get(d.file)! - 1);
+      this.drop(d.file, false);
+      return true;
     }
-    this.perFile.set(file, n + 1);
+    return false;
+  }
+
+  add(severity: Diagnostic['severity'], code: string, message: string, file: string, line?: number | (() => number | undefined)): void {
+    const fileFull = (this.perFile.get(file) ?? 0) >= MAX_DIAGNOSTICS_PER_FILE;
+    if (fileFull || this.size >= MAX_DIAGNOSTICS) {
+      const room = severity === 'error' && this.evict(fileFull ? this.warningsIn.get(file) : this.warnings);
+      if (!room) return this.drop(file, severity === 'error');
+    }
+    this.perFile.set(file, (this.perFile.get(file) ?? 0) + 1);
     const at = typeof line === 'function' ? line() : line;
     const d: Diagnostic = { severity, code, message, file };
     if (at !== undefined && at > 0) d.line = at;
-    this.list.push(d);
+    if (severity === 'warning') {
+      const i = this.kept.length;
+      this.warnings.push(i);
+      const mine = this.warningsIn.get(file);
+      if (mine) mine.push(i);
+      else this.warningsIn.set(file, [i]);
+    }
+    this.kept.push(d);
+    this.size++;
   }
 
-  /** The kept diagnostics and one summary per file that had more. */
+  /** The kept diagnostics and the summaries of what was dropped. */
   private all(): Diagnostic[] {
-    const summaries: Diagnostic[] = [...this.dropped].map(([file, d]) => ({
+    const kept = this.kept.filter((d): d is Diagnostic => d !== null);
+    // Files whose dropped problems include errors are summarised first.
+    const files = [...this.dropped].sort((a, b) => Number(b[1].error) - Number(a[1].error));
+    const own = files.length > MAX_TRUNCATED_SUMMARIES ? files.slice(0, MAX_TRUNCATED_SUMMARIES - 1) : files;
+    const summaries: Diagnostic[] = own.map(([file, d]) => ({
       severity: d.error ? 'error' : 'warning',
       code: 'diagnostics.truncated',
       message: `${d.count} more problem${d.count === 1 ? '' : 's'} in this file not listed; fix the ones above and check again`,
       file,
     }));
-    return [...this.list, ...summaries];
+    const rest = files.slice(own.length);
+    if (rest.length) {
+      const count = rest.reduce((n, [, d]) => n + d.count, 0);
+      summaries.push({
+        severity: rest.some(([, d]) => d.error) ? 'error' : 'warning',
+        code: 'diagnostics.truncated',
+        message: `${count} more problem${count === 1 ? '' : 's'} in ${rest.length} more files not listed; fix the ones above and check again`,
+        file: '.',
+      });
+    }
+    return [...kept, ...summaries];
   }
 
   get hasErrors(): boolean {
-    return this.all().some((d) => d.severity === 'error');
+    return this.kept.some((d) => d?.severity === 'error') || [...this.dropped.values()].some((d) => d.error);
   }
 
   sorted(): Diagnostic[] {

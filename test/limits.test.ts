@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { inlineSvg } from '../src/compiler/svg';
 import { compileProject } from '../src/index';
+import { Diagnostics, MAX_DIAGNOSTICS, MAX_TRUNCATED_SUMMARIES } from '../src/util';
 import type { Build } from '../src/types';
 import { makeProject, MANIFEST } from './helpers';
 
@@ -129,14 +130,43 @@ describe('diagnostic limits', () => {
     expect(b.ok).toBe(false);
   });
 
-  it('keeps a build failed when the dropped diagnostics include an error', async () => {
+  it('lists an error past a file\'s cap in place of a warning', async () => {
     // 150 warnings first (raw HTML), then an error: the error is past the cap.
     const body = `${'<b>x</b>\n\n'.repeat(150)}[broken](nowhere.md)\n`;
     const b = await compile({ 'docs/a.md': `# A\n\n${body}` });
     const mine = b.diagnostics.filter((d) => d.file === 'docs/a.md');
     expect(mine.length).toBeLessThanOrEqual(101);
-    expect(mine.find((d) => d.code === 'diagnostics.truncated')).toMatchObject({ severity: 'error' });
+    expect(mine.filter((d) => d.severity === 'error').map((d) => d.code)).toEqual(['link.broken']);
+    expect(mine.find((d) => d.code === 'diagnostics.truncated')).toMatchObject({ severity: 'warning', message: expect.stringMatching(/^\d+ more problems in this file/) });
     expect(b.ok).toBe(false);
+  });
+
+  it('keeps a build failed when the dropped diagnostics include an error', () => {
+    const d = new Diagnostics();
+    for (let i = 0; i < 150; i++) d.error('e', 'x', 'a.md', i + 1);
+    expect(d.sorted().filter((x) => x.file === 'a.md').length).toBe(101);
+    expect(d.sorted().find((x) => x.code === 'diagnostics.truncated')).toMatchObject({ severity: 'error' });
+    expect(d.hasErrors).toBe(true);
+  });
+
+  it('lists errors past the compile\'s cap, and folds the summaries of many files into one', () => {
+    const d = new Diagnostics();
+    for (let i = 0; i < 2500; i++) d.warn('w', 'warning', `docs/w${i}.md`, 1);
+    d.error('e', 'first', 'docs/zz1.md', 1);
+    d.error('e', 'second', 'docs/zz2.md', 1);
+    const all = d.sorted();
+    expect(all.filter((x) => x.code === 'e').map((x) => x.message)).toEqual(['first', 'second']);
+    const summaries = all.filter((x) => x.code === 'diagnostics.truncated');
+    expect(summaries.length).toBe(MAX_TRUNCATED_SUMMARIES);
+    expect(all.length).toBeLessThanOrEqual(MAX_DIAGNOSTICS + MAX_TRUNCATED_SUMMARIES);
+    const folded = summaries.find((x) => x.file === '.')!;
+    // 2,500 warnings; 2,000 kept less the two that gave way; 99 files with summaries of their own.
+    expect(folded).toMatchObject({ severity: 'warning', message: '403 more problems in 403 more files not listed; fix the ones above and check again' });
+    expect(d.hasErrors).toBe(true);
+    // An error with no warning left to give way is dropped, but still fails the build.
+    const e = new Diagnostics();
+    for (let i = 0; i < MAX_DIAGNOSTICS + 5; i++) e.error('e', 'x', `f${i}.md`);
+    expect(e.sorted().filter((x) => x.code === 'diagnostics.truncated').every((x) => x.severity === 'error')).toBe(true);
   });
   it('a large OpenAPI file on many pages whose own headings collide with its ids', async () => {
     let spec = 'openapi: 3.1.0\ninfo: {title: T, version: "1"}\npaths:\n';
