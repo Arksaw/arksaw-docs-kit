@@ -413,3 +413,102 @@ Public read API, no authentication, live builds only:
   `poster` and, when kept, `src` for a video, `content` for Mermaid, `src` for an OpenAPI
   document.
 - `GET /api/v1/projects/:slug/media/:id` (by asset id) stays as it is.
+
+## 9. Read API (arksaw-site serves; the site's own frontend and `arksaw-docs` read commands call)
+
+Everything the site shows is available here; the site's frontend uses nothing else. All `GET`,
+JSON, under `/api/v1`. Section 8's media endpoints are part of it.
+
+### Who may read
+
+Each project is `public` or `private` (set where the repository is registered; default `public`).
+
+- A public project needs no authentication, from a browser or the CLI.
+- A private project is readable with a signed-in admin session (cookie) or a CLI token
+  (`Authorization: Bearer arksaw_cli_…`). To anyone else it does not exist: `404 not_found`, and
+  it is absent from every list and search.
+- A request that sends a token that is invalid or expired gets `401 unauthenticated`, even for a
+  public resource, so a client learns its token is bad.
+
+Responses that depend on nothing private send `Access-Control-Allow-Origin: *`.
+
+### Endpoints
+
+- `GET /session` → `{ user: null }` or `{ user: { name, admin: true } }`.
+- `GET /projects?tag=` → `{ projects: ProjectSummary[] }`, newest activity first.
+  `ProjectSummary`: `slug`, `name`, `description`, `started`, `tags`, `visibility`, `hasDocs`,
+  `updatedAt`, `url`.
+- `GET /projects/:slug` → `ProjectSummary` plus `docs` (`null`, or `{ pageCount, commit,
+  publishedAt, url }`), `updates` (the five newest `UpdateSummary`), `related` (project
+  summaries) and `orphanedMedia` (section 8: items whose last pages are all gone).
+- `GET /projects/:slug/docs` → `{ nav: NavSection, order: string[], pages: { path, title,
+  summary }[], commit, publishedAt }`. `404` when the project has no live build.
+- `GET /projects/:slug/docs/page?path=<DocPage.path>` (`path` empty or absent for the docs home)
+  → `{ path, title, summary, headings, features, html, markdown, sourcePath, previous, next,
+  orphanedMedia, url }`. `html` is final (placeholders already resolved, safe to insert inside
+  an `ak-content` element). `markdown` is the page's source file as written, front matter
+  included. `previous` and `next` are `{ path, title }` or `null`. `?format=html|markdown` leaves
+  the other one out. With `Accept: text/markdown` the response is the source alone.
+- `GET /projects/:slug/updates?limit=&cursor=` → `{ updates: UpdateSummary[], nextCursor }`.
+  `UpdateSummary`: `slug`, `title`, `date`, `summary`, `tags`, `url`.
+- `GET /projects/:slug/updates/:updateSlug` → `UpdateSummary` plus `headings`, `features`,
+  `html`, `markdown`.
+- `GET /notes?limit=&cursor=` and `GET /notes/:slug`: the same shapes, for every published note
+  whether or not it came from a repository; each carries `project` (slug or `null`).
+- `GET /tags` → `{ tags: { tag, projects, notes }[] }`. `GET /tags/:tag` → `{ tag, projects,
+  notes }`.
+- `GET /search?q=&project=&limit=` → `{ query, results }`. A result is `{ project, type: "page" |
+  "update", path, title, snippet, url }`; `snippet` is plain text with the match marked by
+  `**…**`. Searches titles, headings and body text of live builds. `limit` defaults to 20, at
+  most 50. `400 invalid_query` when `q` is empty.
+- `GET /openapi.json` → the OpenAPI 3.1 description of this API, generated from the code.
+
+Lists that take `limit` default to 20 and accept at most 100. Unknown slugs and paths are
+`404 not_found`. Every `url` is absolute.
+
+### Client and read commands (docs-kit)
+
+docs-kit has a second entry point, `@arksaw/docs-kit/client`, that runs in a browser as well as
+in Node: no filesystem, no process, only `fetch`.
+
+```ts
+export function createClient(options: {
+  baseUrl: string;                        // the site, e.g. https://projects.arksaw.com
+  fetch?: typeof fetch;                   // defaults to the global one
+  token?: string;                         // a CLI token; omit for public reading
+}): Client;                               // one typed method per endpoint above and in section 8
+
+export interface CommandIo {
+  client: Client;
+  stdout(text: string): void;
+  stderr(text: string): void;
+  columns?: number;                       // for wrapping; no wrapping when absent
+}
+
+export const readCommands: CommandSpec[]; // name, summary, usage, arguments and options
+export function runReadCommand(argv: string[], io: CommandIo): Promise<number>;   // exit code
+export function isReadCommand(argv: string[]): boolean;
+```
+
+The `arksaw-docs` binary and the site's browser terminal both call `runReadCommand`, so a
+command behaves the same in both. The read commands:
+
+| Command | Shows |
+|---|---|
+| `projects [--tag <tag>]` | every project |
+| `project <slug>` | one project: description, docs, recent updates |
+| `docs ls <slug>` | the project's pages as a tree |
+| `docs read <slug> [<path>]` | a page as Markdown (the docs home without a path) |
+| `updates <slug>` and `updates read <slug> <update>` | updates |
+| `search <query> [--project <slug>] [--limit <n>]` | matches across projects |
+| `media ls <slug> [--orphaned]` | media items |
+| `media history <slug> <kind>/<asset-slug>` | one item's versions |
+| `api <path>` | the raw JSON of any read endpoint |
+
+Every read command takes `--json` (the API response, unformatted) and `--site <url>`. Output
+without `--json` is plain text meant to be read by a person or a language model: no colour
+unless the terminal supports it, no decoration that wastes tokens. A failed request prints the
+API's `message` to stderr and exits 1; bad usage exits 2.
+
+In the browser terminal every other `arksaw-docs` command (`check`, `publish`, `login` and the
+rest) prints one line saying it needs the installed CLI.
