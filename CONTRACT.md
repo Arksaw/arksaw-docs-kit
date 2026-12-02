@@ -378,18 +378,35 @@ The site keeps one **item** per project, kind and slug, and a list of **versions
   different `sha256` adds a version; the same one adds nothing. A new slug creates the item.
 - A version records: `sha256`, the build and its commit, the time it went live, and the alt text
   and caption of its usages in that build.
-- An item whose slug is absent from the live build is kept and marked removed. It returns to
-  current if a later build uses the slug again.
+- An item with no usage in the live build is **orphaned**. It is kept, with all its versions,
+  and flagged. It stops being orphaned when a later build uses the slug again; that build's
+  content becomes a new version if it differs.
+- An orphaned item remembers its last usages: the pages and updates it was on in the last live
+  build that used it, with their alt text and captions.
 - Versions of images, diagrams, Mermaid sources and OpenAPI documents are kept indefinitely,
   with their renditions. For videos only the current version keeps its file; older versions keep
   their record and poster.
 - History starts with the first build published after this ships. Assets from earlier builds
   become version 1 of their items.
 
+Where orphaned items are shown. They are never in the body of a page.
+
+- **On the page they were last on**, when that page (same `DocPage.path`, or the same update)
+  still exists in the live build: a section at the end of the page, collapsed by default, listing
+  them, each marked as orphaned and linking to its history.
+- **On the project page**, when none of the pages it was last on exists any more: the same kind
+  of collapsed section there.
+- An item last used on several pages appears on each one that still exists, and on the project
+  page only if none does.
+- The project's media page lists orphaned items with the flag, after the current ones.
+
+An item that is still used on some page is not orphaned, even if it was dropped from another.
+
 Public read API, no authentication, live builds only:
 
 - `GET /api/v1/projects/:slug/media` → `{ project, items }`. Each item has `kind`, `slug`,
-  `versions` (a count), `removed`, and the current version's fields.
+  `versions` (a count), `orphaned`, `orphanedAt` and `lastUsages` (both only when orphaned), and
+  the current version's fields. `?orphaned=only|exclude` filters; the default returns both.
 - `GET /api/v1/projects/:slug/media/:kind/:assetSlug` → the item with `versions`, newest first.
   Each version has `sha256`, `commit`, `publishedAt`, `usages` (`in`, `path`, `alt`, `caption`),
   and how to show it: `src` and `sources` for an image, `src` for a diagram (the sanitised SVG),
