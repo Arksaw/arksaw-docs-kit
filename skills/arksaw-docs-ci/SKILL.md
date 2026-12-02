@@ -97,4 +97,4 @@ Run the workflow by hand: Actions, Docs, Run workflow, on the default branch. It
 
 ## Reference
 
-The action is documented in the docs-kit repository (`Arksaw/arksaw-docs-kit`) at `docs/github-action.md`, published at https://projects.arksaw.com/projects/docs-kit/docs/github-action once the kit's own docs are published. The repository copy always exists.
+The workflow and every publish error are documented at https://projects.arksaw.com/projects/arksaw-docs/docs/publishing/publishing-from-ci; its source is `docs/publishing/publishing-from-ci.md` in the `Arksaw/arksaw-docs` repository.

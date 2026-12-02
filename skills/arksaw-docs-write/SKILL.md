@@ -95,4 +95,4 @@ Open the file at that line, fix the cause (here: link to the heading's real id, 
 
 ## Reference
 
-The format is documented in the docs-kit repository (`Arksaw/arksaw-docs-kit`) under `docs/format/pages.md` and `docs/format/directives.md`; it is published at https://projects.arksaw.com/projects/docs-kit/docs/format/pages and https://projects.arksaw.com/projects/docs-kit/docs/format/directives once the kit's own docs are published. The repository copy always exists; use it if the published page does not load.
+The format is documented at https://projects.arksaw.com/projects/arksaw-docs/docs/format/pages and https://projects.arksaw.com/projects/arksaw-docs/docs/format/directives; the source is `docs/format/` in the `Arksaw/arksaw-docs` repository.
