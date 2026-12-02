@@ -2,6 +2,7 @@
 // `fetch`, `URL` and `URLSearchParams`.
 
 import type {
+  ClientAssets,
   DocPageResponse,
   DocsIndex,
   MediaAsset,
@@ -29,13 +30,23 @@ export interface ClientOptions {
   fetch?: typeof fetch;
   /** A CLI token; omit for public reading (a browser on the site sends its session cookie). */
   token?: string;
+  /** Cancels every request this client makes. */
+  signal?: AbortSignal;
 }
 
-/** A failed request. `status` is 0 when the site could not be reached. */
+/** A request that cannot be made: a path that leaves the API, or a "." or ".." segment. */
+export class InvalidRequestError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidRequestError';
+  }
+}
+
+/** A failed request. `status` is 0 when the site could not be reached or the request was cancelled. */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
-    /** The API's `error` code, or `network_error`, `invalid_response`, `http_<status>`. */
+    /** The API's `error` code, or `network_error`, `aborted`, `invalid_response`, `http_<status>`. */
     readonly code: string,
     message: string,
     readonly url: string,
@@ -54,6 +65,8 @@ export interface Client {
   readonly baseUrl: string;
   /** True when requests carry a token. */
   readonly authenticated: boolean;
+  /** The same client, its requests cancelled by `signal`. */
+  withSignal(signal: AbortSignal | undefined): Client;
   /** GET any read endpoint by its path below /api/v1 (or a path starting with /api/v1), parsed as JSON. */
   get<T = unknown>(path: string, query?: Record<string, string | number | undefined>): Promise<T>;
   session(): Promise<Session>;
@@ -75,9 +88,14 @@ export interface Client {
   mediaItem(slug: string, kind: MediaKind | string, assetSlug: string): Promise<MediaItemDetail>;
   mediaAsset(slug: string, assetId: string): Promise<MediaAsset>;
   openapi(): Promise<Record<string, unknown>>;
+  clientAssets(): Promise<ClientAssets>;
 }
 
-const seg = encodeURIComponent;
+/** One path segment, encoded; refuses "." and "..", which would move the request elsewhere. */
+function seg(value: string): string {
+  if (value === '.' || value === '..') throw new InvalidRequestError(`${JSON.stringify(value)} is not a valid name`);
+  return encodeURIComponent(value);
+}
 
 /** Normalise a site URL: http(s) only, no trailing slash, no query or fragment. */
 export function normaliseSite(raw: string): string {
@@ -85,39 +103,70 @@ export function normaliseSite(raw: string): string {
   try {
     url = new URL(raw);
   } catch {
-    throw new TypeError(`invalid site URL ${JSON.stringify(raw)}`);
+    throw new InvalidRequestError(`invalid site URL ${JSON.stringify(raw)}`);
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new TypeError(`site URL must be http(s): ${raw}`);
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new InvalidRequestError(`site URL must be http(s): ${raw}`);
+  if (url.username || url.password) throw new InvalidRequestError('the site URL may not contain a user name or password');
   return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 }
 
-/** Resolve a path below /api/v1 to a path that starts with /api/v1; refuses absolute URLs and "..". */
-export function apiPath(path: string): string {
-  if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith('//')) throw new TypeError('give a path on the site, not a URL');
+function decodesToDotOrSlash(segment: string): boolean {
+  let s = segment;
+  for (let i = 0; i < 4; i++) {
+    if (s === '.' || s === '..' || s.includes('/') || s.includes('\\')) return true;
+    let next: string;
+    try {
+      next = decodeURIComponent(s);
+    } catch {
+      return false;
+    }
+    if (next === s) return false;
+    s = next;
+  }
+  return true;
+}
+
+/**
+ * The absolute URL of a read endpoint on `baseUrl`, from a path below /api/v1 (or starting with
+ * /api/v1) with an optional query. The URL is resolved as fetch would resolve it, and must stay
+ * under the site's /api/v1/: absolute URLs, "..", and encoded or double-encoded dot segments and
+ * slashes are refused with InvalidRequestError.
+ */
+export function apiUrl(baseUrl: string, path: string): string {
+  const base = new URL(`${normaliseSite(baseUrl)}/`);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith('//') || path.startsWith('\\') || /[\u0000-\u001f\u007f]/.test(path)) {
+    throw new InvalidRequestError('give a path on the site below /api/v1, not a URL');
+  }
+  const prefix = `${base.pathname}${API_BASE.slice(1)}`;
   let p = path.startsWith('/') ? path : `/${path}`;
-  if (!p.startsWith(`${API_BASE}/`) && p !== API_BASE) p = `${API_BASE}${p}`;
-  const pathname = p.split(/[?#]/)[0]!;
-  if (pathname.split('/').some((s) => s === '..' || s === '.' || /^%2e%2e$/i.test(s))) throw new TypeError('the path may not contain . or .. segments');
-  return p;
+  if (!p.startsWith(`${API_BASE}/`) && !p.startsWith(`${API_BASE}?`) && p !== API_BASE) p = `${API_BASE}${p}`;
+  const raw = p.split(/[?#]/)[0]!;
+  if (raw.split('/').some(decodesToDotOrSlash)) throw new InvalidRequestError('the path may not contain . or .. segments, encoded or not');
+  const url = new URL(`${base.origin}${base.pathname.replace(/\/$/, '')}${p}`);
+  url.hash = '';
+  if (url.origin !== base.origin || !(url.pathname === prefix || url.pathname.startsWith(`${prefix}/`))) {
+    throw new InvalidRequestError('the path leaves the read API (/api/v1)');
+  }
+  return url.href;
 }
 
 export function createClient(options: ClientOptions): Client {
   const baseUrl = normaliseSite(options.baseUrl);
   const doFetch: typeof fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const token = options.token || undefined;
+  const signal = options.signal;
 
   async function send(path: string, query: Record<string, string | number | undefined> | undefined, accept: string): Promise<Response> {
-    const p = apiPath(path);
-    const qs = new URLSearchParams();
-    for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined && v !== '') qs.set(k, String(v));
-    const q = qs.toString();
-    const url = `${baseUrl}${p}${q ? (p.includes('?') ? '&' : '?') + q : ''}`;
+    const target = new URL(apiUrl(baseUrl, path));
+    for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined && v !== '') target.searchParams.set(k, String(v));
+    const url = target.href;
     const headers: Record<string, string> = { Accept: accept };
     if (token) headers.Authorization = `Bearer ${token}`;
     let res: Response;
     try {
-      res = await doFetch(url, { method: 'GET', headers });
+      res = await doFetch(url, { method: 'GET', headers, ...(signal ? { signal } : {}) });
     } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw new ApiError(0, 'aborted', 'cancelled', url);
       const cause = err instanceof Error && err.cause instanceof Error ? err.cause.message : err instanceof Error ? err.message : String(err);
       throw new ApiError(0, 'network_error', `cannot reach ${baseUrl}${cause ? `: ${cause}` : ''}`, url);
     }
@@ -150,16 +199,14 @@ export function createClient(options: ClientOptions): Client {
   return {
     baseUrl,
     authenticated: Boolean(token),
+    withSignal: (s) => createClient({ ...options, signal: s }),
     get,
     session: () => get('/session'),
     projects: (o = {}) => get('/projects', { tag: o.tag }),
     project: (slug) => get(`/projects/${seg(slug)}`),
     docs: (slug) => get(`/projects/${seg(slug)}/docs`),
     page: (slug, path = '', o = {}) => get(`/projects/${seg(slug)}/docs/page`, { path, format: o.format }),
-    pageSource: async (slug, path = '') => {
-      const qs = path ? `?path=${seg(path)}` : '';
-      return (await send(`/projects/${seg(slug)}/docs/page${qs}`, undefined, 'text/markdown')).text();
-    },
+    pageSource: async (slug, path = '') => (await send(`/projects/${seg(slug)}/docs/page`, { path }, 'text/markdown')).text(),
     updates: (slug, o = {}) => get(`/projects/${seg(slug)}/updates`, { limit: o.limit, cursor: o.cursor }),
     update: (slug, updateSlug) => get(`/projects/${seg(slug)}/updates/${seg(updateSlug)}`),
     notes: (o = {}) => get('/notes', { limit: o.limit, cursor: o.cursor }),
@@ -171,5 +218,6 @@ export function createClient(options: ClientOptions): Client {
     mediaItem: (slug, kind, assetSlug) => get(`/projects/${seg(slug)}/media/${seg(kind)}/${seg(assetSlug)}`),
     mediaAsset: (slug, assetId) => get(`/projects/${seg(slug)}/media/${seg(assetId)}`),
     openapi: () => get('/openapi.json'),
+    clientAssets: () => get('/client-assets'),
   };
 }

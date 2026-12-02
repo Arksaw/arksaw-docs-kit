@@ -160,18 +160,24 @@ arksaw-docs media history <slug> <kind>/<asset-slug>
 arksaw-docs api <path>
 ```
 
-These read what the site publishes, for every project, from any folder: no `arksaw.yaml` is needed. Public projects need no login. A private project is visible only with a token, and is otherwise reported as not found. The token is `$ARKSAW_TOKEN` when set, else the stored login for that exact site when there is one and it has not expired; a login is never sent to another site.
+These read what the site publishes, for every project, from any folder: no `arksaw.yaml` is needed. Public projects need no login. A private project is visible only with a token, and is otherwise reported as not found. The token is `$ARKSAW_TOKEN` when set and the site is the selected one (`$ARKSAW_SITE`, else the default), else the stored login for that exact site when there is one and it has not expired. Neither is ever sent to a different `--site`; to send `$ARKSAW_TOKEN` to another site, set `$ARKSAW_SITE` to it.
 
 Every command takes `--json`, which prints the API response instead of text, `--site <url>`, and `--help`. The text output is plain and stable, for people and for language models: no colour unless standard output is a terminal (and `NO_COLOR` is unset), no wrapping unless it is a terminal, and every listing names the command that goes one level deeper.
+
+What the site returns was written by each project's authors, so the output never passes it through raw:
+
+- Control characters (C0, DEL, C1) and bidi controls are replaced with a space in listings and error messages, and removed from page and update sources and Mermaid sources, which keep newlines and tabs. This applies to terminals and pipes alike. `docs read --raw` and `updates read --raw` print the source byte for byte, and are refused when standard output is a terminal.
+- `--json` escapes C0, C1, line separators and bidi controls as `\uXXXX`; the parsed data is unchanged.
+- Every value from the site in a suggested command, and every path `docs ls` lists, is shell-quoted when it holds anything but letters, digits and `@%+=:,./_-`, and a suggested command puts `--` before its arguments when one starts with `-`, so pasting it runs exactly that read.
 
 - `search` prints one block per result: number, title, project and path, the snippet with the match in `**…**`, and the command that reads it. Several words need no quotes.
 - `docs ls` prints the page tree, one `<path>  <title>` line per page. `/` is the docs home; a path ending in `/` is a section with its own page; `--long` adds each summary. Pages outside the navigation are listed after it.
 - `docs read` prints the page's Markdown source exactly as written, front matter included. The path may be written as `format/media`, `/format/media/`, `format/media.md` or `format/media#heading`; a page URL on the site works in place of the slug and path.
 - `updates` lists dated updates newest first and prints the command for the next page when there are more; `updates read` prints one update's Markdown.
 - `media ls` lists media items as `<kind>/<asset-slug>` with their version count and where they are shown, orphaned items included (`--orphaned` for those only); `media history` prints each version with its commit, usages and file.
-- `api` prints the JSON of any read endpoint, for example `arksaw-docs api /tags`; the path stays on the site.
+- `api` prints the JSON of any read endpoint, for example `arksaw-docs api /tags`. The path must resolve below the site's `/api/v1/`; a URL, `..`, or an encoded or double-encoded dot segment or slash is a usage error.
 
-A failed request prints the site's message on standard error, with the command to list what does exist after a `not found`, and exits 1. A `401` means the token sent is invalid or expired: the message says whether it came from `$ARKSAW_TOKEN` or the stored login, and that `logout` reads public projects without it while `login` renews it.
+A failed request prints the site's message on standard error, with the command to list what does exist after a `not found` and a note when the site is busy (`503`), and exits 1. An invalid or refused `--site` exits 2. `docs read` accepts a page URL in place of the slug and path only when it is on the selected site. A page or update whose source the site did not keep (it went live before sources were stored) is an error that says so. A `401` means the token sent is invalid or expired: the message says whether it came from `$ARKSAW_TOKEN` or the stored login, and that `logout` reads public projects without it while `login` renews it.
 
 The same commands run in the site's browser terminal, from [`@arksaw/docs-kit/client`](library.md#read-client).
 

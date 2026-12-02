@@ -1,9 +1,17 @@
 // The read commands (CONTRACT.md section 9): one implementation shared by the `arksaw-docs`
 // binary and the site's browser terminal. Output is plain text for people and language models:
 // compact, stable, every listing ending in the command that goes one level deeper.
+//
+// Everything the site returns was written by a project's authors and is untrusted here:
+// - text output never carries their control characters (terminal escapes, bidi overrides), see
+//   `safe.ts`; `--raw` on `docs read` and `updates read` gives exact bytes, to a pipe only;
+// - every value from the site in a suggested command or a listed path is shell-quoted, and `--`
+//   goes before positionals when one starts with "-", so pasting a suggestion runs that command
+//   with those arguments and nothing else.
 
 import { commandHelp, parseArgs, UsageError, type CommandSpec, type OptionSpec, type Parsed } from './args';
-import { ApiError, createClient, normaliseSite, type Client } from './client';
+import { ApiError, createClient, InvalidRequestError, normaliseSite, type Client } from './client';
+import { cleanBody, cleanLine, cleanOutput, deepClean, jsonText, shellQuote } from './safe';
 import type { MediaItemDetail, MediaItemSummary, MediaKind, MediaUsage, NavSection, ProjectSummary } from './types';
 
 export type { ArgumentSpec, CommandSpec, OptionSpec } from './args';
@@ -16,12 +24,19 @@ export interface CommandIo {
   columns?: number;
   /** Bold and dim ANSI styling; only when the terminal supports it. Default false. */
   color?: boolean;
+  /**
+   * True when stdout is a terminal (always, in a browser terminal). Default true. `--raw` (exact
+   * bytes, control characters included) is refused when it is.
+   */
+  terminal?: boolean;
   /** How suggested commands start. Default "arksaw-docs"; "" for bare commands. */
   program?: string;
   /** The client for `--site <url>`. Default: a client for that site with no token and the global fetch. */
   connect?(site: string): Client | Promise<Client>;
   /** Extra lines to print after a failed request's message, e.g. how to fix a bad token. */
   explain?(error: ApiError, client: Client): string | undefined;
+  /** Cancels the command's requests (Ctrl+C in a browser terminal); the command then exits 130. */
+  signal?: AbortSignal;
 }
 
 const MEDIA_KINDS: MediaKind[] = ['image', 'video', 'diagram', 'mermaid', 'openapi'];
@@ -31,22 +46,35 @@ const COMMON: OptionSpec[] = [
   { name: 'site', value: 'url', description: 'read from this site instead of the default' },
 ];
 
+const RAW: OptionSpec = {
+  name: 'raw',
+  description: 'print the source byte for byte, control characters included (only when output is not a terminal)',
+};
+
 /** Commands of the arksaw-docs binary that are not read commands (they need the installed CLI). */
 const CLI_ONLY = ['check', 'serve', 'build', 'new', 'migrate', 'login', 'logout', 'publish', 'init', 'skills', 'media push'];
 
-interface Runner {
-  (p: Parsed, x: Run): Promise<void>;
+/** A placeholder in a suggested command, printed as is, e.g. <path>. */
+interface Placeholder {
+  ph: string;
 }
+const ph = (text: string): Placeholder => ({ ph: text });
+type Word = string | Placeholder | undefined;
 
 interface Run {
   io: CommandIo;
   client: Client;
-  /** A suggested command (its name, then arguments), with --site when the user gave one. */
-  cmd(name: string, ...args: (string | undefined)[]): string;
+  /**
+   * A suggested command: its name (literal), positional arguments (quoted; placeholders as is),
+   * and options built here as [flag, value] (the value quoted). --site is kept.
+   */
+  cmd(name: string, positionals?: Word[], options?: [string, string?][], dash?: boolean): string;
   out(text: string): void;
   /** --json: print the API response instead of text. */
   json: boolean;
   style: Style;
+  /** Text mode: the response with every string made safe to print. */
+  view<T>(value: T): T;
 }
 
 interface Style {
@@ -54,7 +82,7 @@ interface Style {
   dim(s: string): string;
 }
 
-const specs: (CommandSpec & { run: Runner; notFound?: (p: Parsed, x: Run) => string })[] = [
+const specs: (CommandSpec & { run: (p: Parsed, x: Run) => Promise<void>; notFound?: (p: Parsed, x: Run) => string })[] = [
   {
     name: 'projects',
     summary: 'List every project you can read, newest activity first.',
@@ -64,10 +92,11 @@ const specs: (CommandSpec & { run: Runner; notFound?: (p: Parsed, x: Run) => str
     run: async (p, x) => {
       const tag = p.options.tag as string | undefined;
       const res = await x.client.projects({ tag });
-      if (x.json) return x.out(json(res));
-      const { projects } = res;
-      if (!projects.length) return x.out(tag ? `no projects tagged ${tag}\n` : 'no projects\n');
-      x.out(`${projects.length} project${projects.length === 1 ? '' : 's'}${tag ? ` tagged ${tag}` : ''}\n\n`);
+      if (x.json) return x.out(jsonText(res));
+      const { projects } = x.view(res);
+      const tagged = tag ? ` tagged ${cleanLine(tag)}` : '';
+      if (!projects.length) return x.out(`no projects${tagged}\n`);
+      x.out(`${projects.length} project${projects.length === 1 ? '' : 's'}${tagged}\n\n`);
       x.out(projects.map((pr) => projectBlock(pr, x)).join('\n'));
     },
   },
@@ -80,34 +109,35 @@ const specs: (CommandSpec & { run: Runner; notFound?: (p: Parsed, x: Run) => str
     notFound: (_p, x) => `list projects: ${x.cmd('projects')}`,
     run: async (p, x) => {
       const slug = p.args.slug!;
-      const pr = await x.client.project(slug);
-      if (x.json) return x.out(json(pr));
-      const lines = [x.style.bold(`${pr.slug}  ${pr.name}`)];
+      const res = await x.client.project(slug);
+      if (x.json) return x.out(jsonText(res));
+      const pr = x.view(res);
+      const lines = [x.style.bold(`${shellQuote(pr.slug)}  ${pr.name}`)];
       if (pr.description) lines.push(...wrap(pr.description, x.io.columns, ''));
       const m = meta([pr.started && `started ${day(pr.started)}`, pr.tags.length && `tags: ${pr.tags.join(', ')}`, pr.visibility === 'private' && 'private']);
       if (m) lines.push(m);
       lines.push(pr.url, '');
       if (pr.docs) {
         lines.push(`Docs: ${pr.docs.pageCount} page${pr.docs.pageCount === 1 ? '' : 's'}, commit ${short(pr.docs.commit)}, published ${day(pr.docs.publishedAt)}`);
-        lines.push(`  list pages: ${x.cmd('docs ls', slug)}`, `  read home:  ${x.cmd('docs read', slug)}`);
+        lines.push(`  list pages: ${x.cmd('docs ls', [slug])}`, `  read home:  ${x.cmd('docs read', [slug])}`);
       } else {
         lines.push('Docs: none published');
       }
       lines.push('');
       if (pr.updates.length) {
         lines.push('Recent updates:');
-        for (const u of pr.updates) lines.push(`  ${day(u.date)}  ${u.slug}  ${u.title}`);
-        lines.push(`  read one: ${x.cmd('updates read', slug, '<update>')}`, `  all:      ${x.cmd('updates', slug)}`);
+        for (const u of pr.updates) lines.push(`  ${day(u.date)}  ${shellQuote(u.slug)}  ${u.title}`);
+        lines.push(`  read one: ${x.cmd('updates read', [slug, ph('<update>')], [], pr.updates.some((u) => u.slug.startsWith('-')))}`, `  all:      ${x.cmd('updates', [slug])}`);
       } else {
         lines.push('Updates: none');
       }
       if (pr.related.length) {
         lines.push('', 'Related projects:');
-        for (const r of pr.related) lines.push(`  ${r.slug}  ${r.name}`);
-        lines.push(`  show one: ${x.cmd('project', '<slug>')}`);
+        for (const r of pr.related) lines.push(`  ${shellQuote(r.slug)}  ${r.name}`);
+        lines.push(`  show one: ${x.cmd('project', [ph('<slug>')], [], pr.related.some((r) => r.slug.startsWith('-')))}`);
       }
       if (pr.orphanedMedia.length) {
-        lines.push('', `Orphaned media no page shows any more: ${pr.orphanedMedia.length}`, `  ${x.cmd('media ls', slug, '--orphaned')}`);
+        lines.push('', `Orphaned media no page shows any more: ${pr.orphanedMedia.length}`, `  ${x.cmd('media ls', [slug], [['--orphaned']])}`);
       }
       x.out(`${lines.join('\n')}\n`);
     },
@@ -118,31 +148,34 @@ const specs: (CommandSpec & { run: Runner; notFound?: (p: Parsed, x: Run) => str
     usage: 'docs ls <slug> [--long] [--json]',
     arguments: [{ name: 'slug', required: true, description: 'project slug' }],
     options: [{ name: 'long', short: 'l', description: "add each page's summary" }, ...COMMON],
-    details: 'A line is "<path>  <title>". "/" is the docs home; a path ending in "/" is a section with its own page.',
+    details:
+      'A line is "<path>  <title>". "/" is the docs home; a path ending in "/" is a section with its own page. A path with characters outside letters, digits and ./_-+@%=:, is shown shell-quoted.',
     notFound: (_p, x) => `list projects: ${x.cmd('projects')}`,
     run: async (p, x) => {
       const slug = p.args.slug!;
-      const docs = await x.client.docs(slug);
-      if (x.json) return x.out(json(docs));
+      const res = await x.client.docs(slug);
+      if (x.json) return x.out(jsonText(res));
+      const docs = x.view(res);
       const summaries = new Map(docs.pages.map((pg) => [pg.path, pg.summary]));
       const long = Boolean(p.options.long);
       const lines = [
         `${docs.pages.length} page${docs.pages.length === 1 ? '' : 's'}, commit ${short(docs.commit)}, published ${day(docs.publishedAt)}`,
-        `read a page: ${x.cmd('docs read', slug, '<path>')}`,
+        `read a page: ${x.cmd('docs read', [slug, ph('<path>')], [], docs.pages.some((pg) => pg.path.startsWith('-')))}`,
         '',
       ];
       const shown = new Set<string>();
-      const add = (indent: string, label: string, title: string, path: string | null) => {
-        lines.push(`${indent}${label}  ${title}`);
+      const label = (path: string, section: boolean) => (path ? `${shellQuote(path)}${section ? '/' : ''}` : '/');
+      const add = (indent: string, text: string, title: string, path: string | null) => {
+        lines.push(`${indent}${text}  ${title}`);
         if (path !== null) shown.add(path);
         const summary = path !== null ? summaries.get(path) : undefined;
         if (long && summary) lines.push(...wrap(summary, x.io.columns, `${indent}    `).map((l) => x.style.dim(l)));
       };
       const walk = (section: NavSection, indent: string) => {
         for (const node of section.children) {
-          if (node.type === 'page') add(indent, node.path || '/', node.title, node.path);
+          if (node.type === 'page') add(indent, label(node.path, false), node.title, node.path);
           else {
-            if (node.path !== null) add(indent, node.path ? `${node.path}/` : '/', node.title, node.path);
+            if (node.path !== null) add(indent, label(node.path, true), node.title, node.path);
             else lines.push(`${indent}${node.title}:`);
             walk(node, `${indent}  `);
           }
@@ -153,7 +186,7 @@ const specs: (CommandSpec & { run: Runner; notFound?: (p: Parsed, x: Run) => str
       const rest = docs.pages.filter((pg) => !shown.has(pg.path));
       if (rest.length) {
         lines.push('', 'Not in the navigation:');
-        for (const pg of rest) add('  ', pg.path || '/', pg.title, pg.path);
+        for (const pg of rest) add('  ', label(pg.path, false), pg.title, pg.path);
       }
       x.out(`${lines.join('\n')}\n`);
     },
@@ -161,20 +194,25 @@ const specs: (CommandSpec & { run: Runner; notFound?: (p: Parsed, x: Run) => str
   {
     name: 'docs read',
     summary: "Print a page's Markdown source as written, front matter included.",
-    usage: 'docs read <slug> [<path>] [--json]',
+    usage: 'docs read <slug> [<path>] [--raw] [--json]',
     arguments: [
-      { name: 'slug', required: true, description: 'project slug (or a page URL on the site)' },
+      { name: 'slug', required: true, description: 'project slug (or a page URL on the selected site)' },
       { name: 'path', required: false, description: 'page path from "docs ls"; the docs home when absent or "/"' },
     ],
-    options: [...COMMON],
-    details: 'Paths are forgiving: "format/media", "/format/media/", "format/media.md", "format/media#alt-text" and "format/index.md" all work.',
-    notFound: (p, x) => `list pages: ${x.cmd('docs ls', pageTarget(p).slug)}`,
+    options: [RAW, ...COMMON],
+    details:
+      'Paths are forgiving: "format/media", "/format/media/", "format/media.md", "format/media#alt-text" and "format/index.md" all work. Control characters other than newline and tab are removed unless --raw.',
+    notFound: (p, x) => `list pages: ${x.cmd('docs ls', [pageTarget(p, x.client.baseUrl).slug])}`,
     run: async (p, x) => {
-      const { slug, path } = pageTarget(p);
+      const { slug, path } = pageTarget(p, x.client.baseUrl);
       const page = await x.client.page(slug, path, { format: 'markdown' });
-      if (x.json) return x.out(json(page));
-      if (typeof page.markdown !== 'string') throw new ApiError(200, 'invalid_response', 'the page response has no markdown', page.url);
-      x.out(page.markdown.endsWith('\n') ? page.markdown : `${page.markdown}\n`);
+      if (x.json) return x.out(jsonText(page));
+      if (page.markdown === null) {
+        const htmlCmd = x.cmd('api', [`/projects/${encodeURIComponent(slug)}/docs/page?path=${encodeURIComponent(path)}&format=html`]);
+        throw new ApiError(200, 'no_source', `the site has no stored source for this page (it went live before sources were kept); republish the project, or get its HTML with: ${htmlCmd}`, page.url);
+      }
+      if (typeof page.markdown !== 'string') throw new TypeError('the page response has no markdown');
+      x.out(body(page.markdown, Boolean(p.options.raw)));
     },
   },
   {
@@ -191,32 +229,41 @@ const specs: (CommandSpec & { run: Runner; notFound?: (p: Parsed, x: Run) => str
     run: async (p, x) => {
       const slug = p.args.slug!;
       const limit = p.options.limit as number | undefined;
-      const list = await x.client.updates(slug, { limit, cursor: p.options.cursor as string | undefined });
-      if (x.json) return x.out(json(list));
+      const res = await x.client.updates(slug, { limit, cursor: p.options.cursor as string | undefined });
+      if (x.json) return x.out(jsonText(res));
+      const list = x.view(res);
       if (!list.updates.length) return x.out('no updates\n');
-      const lines = [`read one: ${x.cmd('updates read', slug, '<update>')}`, ''];
+      const lines = [`read one: ${x.cmd('updates read', [slug, ph('<update>')], [], list.updates.some((u) => u.slug.startsWith('-')))}`, ''];
       for (const u of list.updates) {
-        lines.push(`${day(u.date)}  ${u.slug}  ${u.title}`);
+        lines.push(`${day(u.date)}  ${shellQuote(u.slug)}  ${u.title}`);
         if (u.summary) lines.push(...wrap(u.summary, x.io.columns, '  ').map((l) => x.style.dim(l)));
       }
-      if (list.nextCursor) lines.push('', `more: ${x.cmd('updates', slug, limit ? `--limit ${limit}` : undefined, '--cursor', list.nextCursor)}`);
+      if (list.nextCursor) {
+        const opts: [string, string?][] = limit ? [['--limit', String(limit)]] : [];
+        lines.push('', `more: ${x.cmd('updates', [slug], [...opts, ['--cursor', list.nextCursor]])}`);
+      }
       x.out(`${lines.join('\n')}\n`);
     },
   },
   {
     name: 'updates read',
     summary: "Print an update's Markdown source as written.",
-    usage: 'updates read <slug> <update> [--json]',
+    usage: 'updates read <slug> <update> [--raw] [--json]',
     arguments: [
       { name: 'slug', required: true, description: 'project slug' },
       { name: 'update', required: true, description: 'update slug, from "updates <slug>"' },
     ],
-    options: [...COMMON],
-    notFound: (p, x) => `list updates: ${x.cmd('updates', p.args.slug)}`,
+    options: [RAW, ...COMMON],
+    details: 'Control characters other than newline and tab are removed unless --raw.',
+    notFound: (p, x) => `list updates: ${x.cmd('updates', [p.args.slug])}`,
     run: async (p, x) => {
       const u = await x.client.update(p.args.slug!, p.args.update!);
-      if (x.json) return x.out(json(u));
-      x.out(u.markdown.endsWith('\n') ? u.markdown : `${u.markdown}\n`);
+      if (x.json) return x.out(jsonText(u));
+      if (u.markdown === null) {
+        throw new ApiError(200, 'no_source', `the site has no stored source for this update (it went live before sources were kept); republish the project, or see its HTML with --json`, u.url);
+      }
+      if (typeof u.markdown !== 'string') throw new TypeError('the update response has no markdown');
+      x.out(body(u.markdown, Boolean(p.options.raw)));
     },
   },
   {
@@ -231,17 +278,19 @@ const specs: (CommandSpec & { run: Runner; notFound?: (p: Parsed, x: Run) => str
     ],
     run: async (p, x) => {
       const q = p.args.query!;
-      const res = await x.client.search(q, { project: p.options.project as string | undefined, limit: p.options.limit as number | undefined });
-      if (x.json) return x.out(json(res));
-      if (!res.results.length) return x.out(`no results for ${JSON.stringify(res.query ?? q)}\n`);
+      const out = await x.client.search(q, { project: p.options.project as string | undefined, limit: p.options.limit as number | undefined });
+      if (x.json) return x.out(jsonText(out));
+      const res = x.view(out);
+      const query = JSON.stringify(cleanLine(res.query ?? q));
+      if (!res.results.length) return x.out(`no results for ${query}\n`);
       const blocks = res.results.map((r, i) => {
-        const where = r.type === 'page' ? `page ${r.path || '/'}` : `update ${r.path}`;
-        const read = r.type === 'page' ? x.cmd('docs read', r.project, r.path || undefined) : x.cmd('updates read', r.project, r.path);
+        const where = r.type === 'page' ? `page ${r.path ? shellQuote(r.path) : '/'}` : `update ${shellQuote(r.path)}`;
+        const read = r.type === 'page' ? x.cmd('docs read', [r.project, r.path || undefined]) : x.cmd('updates read', [r.project, r.path]);
         const n = `${i + 1}. `;
         const pad = ' '.repeat(n.length);
-        return [x.style.bold(`${n}${r.title}`) + ` (${r.project}, ${where})`, ...wrap(oneLine(r.snippet), x.io.columns, pad), `${pad}${read}`].join('\n');
+        return [x.style.bold(`${n}${r.title}`) + ` (${shellQuote(r.project)}, ${where})`, ...wrap(r.snippet, x.io.columns, pad), `${pad}${read}`].join('\n');
       });
-      x.out(`${res.results.length} result${res.results.length === 1 ? '' : 's'} for ${JSON.stringify(res.query ?? q)}\n\n${blocks.join('\n\n')}\n`);
+      x.out(`${res.results.length} result${res.results.length === 1 ? '' : 's'} for ${query}\n\n${blocks.join('\n\n')}\n`);
     },
   },
   {
@@ -254,11 +303,13 @@ const specs: (CommandSpec & { run: Runner; notFound?: (p: Parsed, x: Run) => str
     run: async (p, x) => {
       const slug = p.args.slug!;
       const orphanedOnly = Boolean(p.options.orphaned);
-      const list = await x.client.media(slug, orphanedOnly ? { orphaned: 'only' } : {});
-      if (x.json) return x.out(json(list));
+      const res = await x.client.media(slug, orphanedOnly ? { orphaned: 'only' } : {});
+      if (x.json) return x.out(jsonText(res));
+      const list = x.view(res);
       if (!list.items.length) return x.out(orphanedOnly ? 'no orphaned media\n' : 'no media\n');
-      const lines = [`history of one: ${x.cmd('media history', slug, '<kind>/<asset-slug>')}`, ''];
+      const lines = [`history of one: ${x.cmd('media history', [slug, ph('<kind>/<asset-slug>')], [], slug.startsWith('-'))}`, ''];
       for (const it of list.items) lines.push(...mediaLines(it));
+      if (list.truncated) lines.push('', `(the site lists at most ${list.items.length} items; --json for the same list)`);
       x.out(`${lines.join('\n')}\n`);
     },
   },
@@ -271,12 +322,12 @@ const specs: (CommandSpec & { run: Runner; notFound?: (p: Parsed, x: Run) => str
       { name: 'item', required: true, description: `kind and asset slug from "media ls", e.g. image/wiring; kinds: ${MEDIA_KINDS.join(', ')}` },
     ],
     options: [...COMMON],
-    notFound: (p, x) => `list media: ${x.cmd('media ls', p.args.slug)}`,
+    notFound: (p, x) => `list media: ${x.cmd('media ls', [p.args.slug])}`,
     run: async (p, x) => {
       const { kind, assetSlug } = mediaTarget(p.args.item!);
       const item = await x.client.mediaItem(p.args.slug!, kind, assetSlug);
-      if (x.json) return x.out(json(item));
-      x.out(historyText(item));
+      if (x.json) return x.out(jsonText(item));
+      x.out(historyText(x.view(item)));
     },
   },
   {
@@ -285,16 +336,9 @@ const specs: (CommandSpec & { run: Runner; notFound?: (p: Parsed, x: Run) => str
     usage: 'api <path> [--json]',
     arguments: [{ name: 'path', required: true, description: 'path below /api/v1, with its query string' }],
     options: [...COMMON],
-    details: 'The endpoints are listed by "api /openapi.json".',
+    details: 'The endpoints are listed by "api /openapi.json". The path must stay below /api/v1.',
     run: async (p, x) => {
-      let body: unknown;
-      try {
-        body = await x.client.get(p.args.path!);
-      } catch (err) {
-        if (err instanceof TypeError) throw new UsageError(err.message);
-        throw err;
-      }
-      x.out(json(body));
+      x.out(jsonText(await x.client.get(p.args.path!)));
     },
   },
 ];
@@ -332,11 +376,11 @@ function findSpec(words: string[]) {
   return one ? { spec: one, used: 1 } : null;
 }
 
-/** True when argv names a read command (or asks for its help). */
+/** True when argv names a read command, the docs group, or "help" (the read commands' help). */
 export function isReadCommand(argv: string[]): boolean {
   const { rest } = splitLeading(argv);
   if (rest[0] === 'media') return rest[1] === 'ls' || rest[1] === 'history';
-  if (rest[0] === 'docs') return true;
+  if (rest[0] === 'docs' || rest[0] === 'help') return true;
   return Boolean(rest[0] && findSpec(rest));
 }
 
@@ -363,119 +407,135 @@ function groupHelp(program: string, group?: string): string {
   return `${lines.join('\n')}\n`;
 }
 
-/** Run a read command. Returns the exit code: 0 success, 1 failed request, 2 bad usage. */
+/** Run a read command. Returns the exit code: 0 success, 1 failed request, 2 bad usage, 130 cancelled. */
 export async function runReadCommand(argv: string[], io: CommandIo): Promise<number> {
   const program = io.program ?? 'arksaw-docs';
   const pre = program ? `${program} ` : '';
+  const color = Boolean(io.color);
+  let raw = false;
+  // Nothing reaches the terminal unfiltered except --raw output to a pipe.
+  const stdout = (t: string) => io.stdout(raw ? t : cleanOutput(t, color));
+  const stderr = (t: string) => io.stderr(cleanOutput(t, false));
   const { leading, rest } = splitLeading(argv);
   const [first, second] = rest;
 
   if (!first || first === 'help' || first === '--help' || first === '-h') {
     const topic = first === 'help' ? rest.slice(1) : [];
     if (topic.length) return runReadCommand([...topic, '--help'], io);
-    io.stdout(groupHelp(program));
+    stdout(groupHelp(program));
     return 0;
   }
   const found = findSpec(rest);
   if (!found) {
     if (GROUPS.includes(first) && (!second || second === '--help' || second === '-h')) {
       const help = groupHelp(program, first);
-      if (second) io.stdout(help);
-      else io.stderr(help);
+      if (second) stdout(help);
+      else stderr(help);
       return second ? 0 : 2;
     }
     const cliOnly = CLI_ONLY.find((c) => c === first || c === `${first} ${second}`);
     if (cliOnly) {
-      io.stderr(`"${cliOnly}" needs the installed CLI: npx arksaw-docs ${cliOnly}, in a project that has @arksaw/docs-kit\n`);
+      stderr(`"${cliOnly}" needs the installed CLI: npx arksaw-docs ${cliOnly}, in a project that has @arksaw/docs-kit\n`);
       return 1;
     }
-    io.stderr(`error: unknown command ${JSON.stringify(first === 'media' && second ? `${first} ${second}` : first)}\n${groupHelp(program)}`);
+    stderr(`error: unknown command ${JSON.stringify(first === 'media' && second ? `${first} ${second}` : first)}\n${groupHelp(program)}`);
     return 2;
   }
 
   const { spec, used } = found;
   const args = [...leading, ...rest.slice(used)];
+  const usage = (message: string) => {
+    stderr(`error: ${message}\nusage: ${pre}${spec.usage}\nhelp: ${pre}${spec.name} --help\n`);
+    return 2;
+  };
   let parsed: Parsed;
   try {
     parsed = parseArgs(spec, args);
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
-    io.stderr(`error: ${err.message}\nusage: ${pre}${spec.usage}\nhelp: ${pre}${spec.name} --help\n`);
-    return 2;
+    return usage(err.message);
   }
   if (parsed.help) {
-    io.stdout(commandHelp(spec, program));
+    stdout(commandHelp(spec, program));
     return 0;
   }
-
-  let client = io.client;
-  const site = parsed.options.site as string | undefined;
-  if (site !== undefined) {
-    try {
-      normaliseSite(site);
-    } catch (err) {
-      io.stderr(`error: ${(err as Error).message}\n`);
-      return 2;
-    }
-    try {
-      client = io.connect ? await io.connect(site) : createClient({ baseUrl: site });
-    } catch (err) {
-      io.stderr(`error: ${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
-    }
+  if (parsed.options.raw) {
+    if (io.terminal ?? true) return usage('--raw prints control characters as they are, so it only writes to a file or a pipe, not a terminal');
+    if (parsed.options.json) return usage('--raw and --json do not go together');
   }
 
-  const color = Boolean(io.color);
+  // The client: the default site's, or --site's. A site that is invalid or refused is a usage error.
+  const site = parsed.options.site as string | undefined;
+  let base: Client;
+  try {
+    if (site !== undefined) {
+      normaliseSite(site);
+      base = io.connect ? await io.connect(site) : createClient({ baseUrl: site });
+    } else {
+      base = io.client;
+    }
+  } catch (err) {
+    stderr(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+    return 2;
+  }
+  const client = io.signal ? base.withSignal(io.signal) : base;
+
   const style: Style = {
     bold: (s) => (color ? `\x1b[1m${s}\x1b[22m` : s),
     dim: (s) => (color ? `\x1b[2m${s}\x1b[22m` : s),
   };
-  const siteSuffix = site !== undefined ? ['--site', site] : [];
+  const siteWords = site !== undefined ? ['--site', shellQuote(site)] : [];
   const x: Run = {
     io,
     client,
     style,
-    out: (t) => io.stdout(t),
+    out: stdout,
     json: Boolean(parsed.options.json),
-    cmd: (name, ...args) => {
-      // Placeholders (<path>) and options we built stay as they are; values are quoted for a shell.
-      const words = [...args.filter((a): a is string => a !== undefined && a !== ''), ...siteSuffix];
-      return `${pre}${[name, ...words.map((w) => (/^<.+>$/.test(w) || w.startsWith('--') ? w : quote(w)))].join(' ')}`;
+    view: (v) => deepClean(v),
+    cmd: (name, positionals = [], options = [], forceDash = false) => {
+      const pos = positionals.filter((w): w is string | Placeholder => w !== undefined && w !== '');
+      const posWords = pos.map((w) => (typeof w === 'string' ? shellQuote(w) : w.ph));
+      const optWords = options.flatMap(([flag, value]) => (value === undefined ? [flag] : [flag, shellQuote(value)]));
+      // "--" ends the options, so a value that starts with "-" cannot be read as one.
+      const dash = forceDash || pos.some((w) => typeof w === 'string' && w.startsWith('-'));
+      const words = dash ? [...optWords, ...siteWords, '--', ...posWords] : [...posWords, ...optWords, ...siteWords];
+      return [`${pre}${name}`, ...words].join(' ');
     },
   };
 
+  raw = Boolean(parsed.options.raw);
   try {
     await spec.run(parsed, x);
     return 0;
   } catch (err) {
-    if (err instanceof UsageError) {
-      io.stderr(`error: ${err.message}\nusage: ${pre}${spec.usage}\n`);
-      return 2;
-    }
+    raw = false;
+    if (err instanceof UsageError || err instanceof InvalidRequestError) return usage(err.message);
     if (!(err instanceof ApiError)) {
       // A 2xx whose JSON is not the shape this version reads (an older or newer site).
-      io.stderr(`error: ${client.baseUrl} answered in a shape this version does not read (${err instanceof Error ? err.message : String(err)}); --json shows the response\n`);
+      stderr(`error: ${client.baseUrl} answered in a shape this version does not read (${err instanceof Error ? err.message : String(err)}); --json shows the response\n`);
       return 1;
     }
-    const lines = [`error: ${err.message}`];
-    const extra = io.explain?.(err, client);
+    if (err.code === 'aborted') {
+      stderr('cancelled\n');
+      return 130;
+    }
+    const lines = [`error: ${cleanLine(err.message)}`];
+    const extra = io.explain?.(err, base);
     if (extra) lines.push(extra);
     else if (err.status === 401) lines.push('the site refused the token sent with the request (invalid or expired)');
+    if (err.status === 503) lines.push('the site is busy; try again in a moment');
+    if (err.status === 429) lines.push('too many requests; wait a minute and try again');
     if (err.status === 404 && spec.notFound) lines.push(spec.notFound(parsed, x));
-    io.stderr(`${lines.join('\n')}\n`);
+    stderr(`${lines.join('\n')}\n`);
     return 1;
   }
 }
 
 // ---------------------------------------------------------------- formatting
 
-function json(v: unknown): string {
-  return `${JSON.stringify(v, null, 2)}\n`;
-}
-
-/** Quote a word for a POSIX shell when it needs it. */
-function quote(w: string): string {
-  return /^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`;
+function body(markdown: string, raw: boolean): string {
+  const text = raw ? markdown : cleanBody(markdown);
+  return text.endsWith('\n') ? text : `${text}\n`;
 }
 
 function day(iso: string): string {
@@ -515,40 +575,57 @@ export function wrap(text: string, columns: number | undefined, indent: string):
 }
 
 function projectBlock(pr: ProjectSummary, x: Run): string {
-  const lines = [x.style.bold(`${pr.slug}  ${pr.name}`)];
+  const lines = [x.style.bold(`${shellQuote(pr.slug)}  ${pr.name}`)];
   if (pr.description) lines.push(...wrap(pr.description, x.io.columns, '  '));
   const m = meta([pr.tags.length && `tags: ${pr.tags.join(', ')}`, pr.updatedAt && `updated ${day(pr.updatedAt)}`, pr.visibility === 'private' && 'private']);
   if (m) lines.push(`  ${m}`);
-  lines.push(`  ${pr.hasDocs ? x.cmd('docs ls', pr.slug) : `no docs; ${x.cmd('project', pr.slug)}`}`);
+  lines.push(`  ${pr.hasDocs ? x.cmd('docs ls', [pr.slug]) : `no docs; ${x.cmd('project', [pr.slug])}`}`);
   return `${lines.join('\n')}\n`;
 }
 
+function where(u: MediaUsage): string {
+  return `${u.in} ${u.in === 'page' && !u.path ? '/' : shellQuote(u.path)}`;
+}
+
 function usageList(usages: MediaUsage[]): string {
-  const seen = new Set<string>();
-  for (const u of usages) seen.add(`${u.in} ${u.in === 'page' ? u.path || '/' : u.path}`);
-  return [...seen].join(', ');
+  return [...new Set(usages.map(where))].join(', ');
 }
 
 function mediaLines(it: MediaItemSummary): string[] {
-  const head = `${it.kind}/${it.slug}  ${it.versions} version${it.versions === 1 ? '' : 's'}${it.orphaned ? `, orphaned${it.orphanedAt ? ` since ${day(it.orphanedAt)}` : ''}` : ''}`;
-  const where = it.orphaned ? usageList(it.lastUsages ?? []) : usageList(it.usages ?? []);
-  return [head, `  ${it.orphaned ? 'last on' : 'on'}: ${where || 'nothing'}`];
+  const head = `${shellQuote(`${it.kind}/${it.slug}`)}  ${it.versions} version${it.versions === 1 ? '' : 's'}${it.orphaned ? `, orphaned${it.orphanedAt ? ` since ${day(it.orphanedAt)}` : ''}` : ''}`;
+  const on = it.orphaned ? usageList(it.lastUsages ?? []) : usageList(it.usages ?? []);
+  return [head, `  ${it.orphaned ? 'last on' : 'on'}: ${on || 'nothing'}`];
 }
 
-export function pageTarget(p: Parsed): { slug: string; path: string } {
+/** The slug and page path from the arguments; a page URL is accepted only on the selected site. */
+export function pageTarget(p: Parsed, baseUrl: string): { slug: string; path: string } {
   let slug = p.args.slug!;
   let raw = p.args.path ?? '';
-  const url = /^https?:\/\/[^/]+(?:\/[^?#]*)?\/projects\/([^/?#]+)\/docs(?:\/([^?#]*))?/.exec(slug);
-  if (url && p.args.path === undefined) {
-    slug = decodeURIComponent(url[1]!);
-    raw = decodeURIComponent(url[2] ?? '');
+  if (/^[a-z][a-z0-9+.-]*:/i.test(slug)) {
+    if (p.args.path !== undefined) throw new UsageError('give either a page URL or a slug and a path');
+    let url: URL;
+    try {
+      url = new URL(slug);
+    } catch {
+      throw new UsageError(`not a valid URL: ${JSON.stringify(slug)}`);
+    }
+    const base = new URL(`${baseUrl}/`);
+    const rel = url.origin === base.origin && url.pathname.startsWith(base.pathname) ? url.pathname.slice(base.pathname.length) : null;
+    const m = rel === null ? null : /^projects\/([^/]+)\/docs(?:\/(.*))?$/.exec(rel);
+    if (!m) throw new UsageError(`${url.origin}${url.pathname} is not a docs page on ${baseUrl}; give --site for another site`);
+    try {
+      slug = decodeURIComponent(m[1]!);
+      raw = decodeURIComponent(m[2] ?? '');
+    } catch {
+      throw new UsageError('the URL has a malformed % escape');
+    }
   }
   return { slug, path: normalisePagePath(raw) };
 }
 
 /** "format/media", "/format/media/", "format/media.md", "format/index.md", "x#y" → DocPage.path. */
 export function normalisePagePath(raw: string): string {
-  let p = raw.split('#')[0]!.trim().replace(/^\/+|\/+$/g, '');
+  let p = raw.split('#')[0]!.trim().replace(/^(?:\.\/|\/)+|\/+$/g, '');
   p = p.replace(/\.md$/i, '');
   if (p === 'index') return '';
   return p.replace(/\/index$/, '');
@@ -567,18 +644,24 @@ function mediaTarget(item: string): { kind: MediaKind; assetSlug: string } {
 function historyText(item: MediaItemDetail): string {
   const n = item.versions.length;
   const lines = [
-    `${item.kind}/${item.slug}  ${n} version${n === 1 ? '' : 's'}${item.orphaned ? `, orphaned${item.orphanedAt ? ` since ${day(item.orphanedAt)}` : ''}` : ''}`,
+    `${shellQuote(`${item.kind}/${item.slug}`)}  ${n} version${n === 1 ? '' : 's'}${item.orphaned ? `, orphaned${item.orphanedAt ? ` since ${day(item.orphanedAt)}` : ''}` : ''}`,
   ];
   if (item.url) lines.push(item.url);
   if (item.orphaned && item.lastUsages?.length) lines.push(`last on: ${usageList(item.lastUsages)}`);
   item.versions.forEach((v, i) => {
-    lines.push('', `v${n - i}  ${day(v.publishedAt)}  commit ${short(v.commit)}  sha256 ${v.sha256.slice(0, 12)}`);
+    const number = typeof v.number === 'number' ? v.number : n - i;
+    const current = v.current ? '  (current)' : '';
+    if (v.purged) {
+      lines.push('', `v${number}  purged ${day(v.purgedAt)}${current}`);
+      return;
+    }
+    lines.push('', `v${number}  ${day(v.publishedAt)}  commit ${short(v.commit)}  sha256 ${v.sha256.slice(0, 12)}${current}`);
     for (const u of v.usages) {
       const text = [u.alt && `alt ${JSON.stringify(u.alt)}`, u.caption && `caption ${JSON.stringify(u.caption)}`].filter(Boolean).join(', ');
-      lines.push(`  ${u.in} ${u.in === 'page' ? u.path || '/' : u.path}${text ? `: ${text}` : ''}`);
+      lines.push(`  ${where(u)}${text ? `: ${text}` : ''}`);
     }
     const show = v.src ?? v.poster;
-    if (show) lines.push(`  ${v.src ? 'src' : 'poster'}: ${show}`);
+    if (show && v.content === undefined) lines.push(`  ${v.src ? 'src' : 'poster'}: ${show}`);
     if (v.content !== undefined) lines.push('  content:', ...v.content.replace(/\n$/, '').split('\n').map((l) => `    ${l}`));
   });
   return `${lines.join('\n')}\n`;

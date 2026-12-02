@@ -87,8 +87,8 @@ export interface DocPageResponse {
   features: PageFeature[];
   /** Absent with `format: 'markdown'`. */
   html?: string;
-  /** Absent with `format: 'html'`. */
-  markdown?: string;
+  /** Absent with `format: 'html'`; null when the site has no stored source (older builds). */
+  markdown?: string | null;
   sourcePath: string;
   previous: PageLink | null;
   next: PageLink | null;
@@ -105,7 +105,9 @@ export interface UpdateDetail extends UpdateSummary {
   headings: Heading[];
   features: PageFeature[];
   html: string;
-  markdown: string;
+  /** Null when the site has no stored source (older builds). */
+  markdown: string | null;
+  orphanedMedia: MediaItemSummary[];
 }
 
 export interface NoteSummary extends UpdateSummary {
@@ -155,12 +157,20 @@ export interface SearchResponse {
 
 export type MediaKind = 'image' | 'video' | 'diagram' | 'mermaid' | 'openapi';
 
+/** One appearance of a media version in a page or an update of the build that published it. */
 export interface MediaUsage {
   in: 'page' | 'update';
   /** `DocPage.path` or the update slug. */
   path: string;
   alt: string;
   caption: string;
+  /** The page's or update's title in that build; null only for old records whose page is gone. */
+  title: string | null;
+}
+
+/** A usage in the live build: also the page's or update's URL, null when it no longer exists. */
+export interface LiveMediaUsage extends MediaUsage {
+  url: string | null;
 }
 
 export interface ImageSource {
@@ -169,13 +179,12 @@ export interface ImageSource {
   width: number;
 }
 
-/** How to show one version of an item; which fields are set depends on the kind. */
-export interface MediaVersionFields {
-  sha256: string;
-  commit: string;
-  publishedAt: string;
-  usages: MediaUsage[];
-  /** image, diagram (sanitised SVG), openapi, and a video whose file is kept. */
+/** How to show a version; which fields are present depends on the kind. URLs are absolute. */
+export interface MediaDisplayFields {
+  mimeType: string;
+  width?: number;
+  height?: number;
+  /** image, diagram (sanitised SVG), openapi, mermaid source file, and a video whose file is kept. */
   src?: string;
   /** image renditions. */
   sources?: ImageSource[];
@@ -185,28 +194,66 @@ export interface MediaVersionFields {
   content?: string;
 }
 
-export interface MediaItemSummary extends MediaVersionFields {
+export interface MediaVersion extends MediaDisplayFields {
+  /** 1 for the first version. */
+  number: number;
+  current: boolean;
+  purged: false;
+  sha256: string;
+  commit: string;
+  publishedAt: string;
+  usages: MediaUsage[];
+}
+
+/** A version an admin purged: only that it existed. */
+export interface PurgedMediaVersion {
+  number: number;
+  current: boolean;
+  purged: true;
+  purgedAt: string;
+}
+
+interface MediaItemFields extends MediaDisplayFields {
   kind: MediaKind;
   slug: string;
-  /** Number of versions. */
-  versions: number;
-  orphaned: boolean;
-  orphanedAt?: string;
-  lastUsages?: MediaUsage[];
   /** The item's history page on the site. */
   url: string;
+  /** The current version's asset id. */
+  id: string;
+  orphaned: boolean;
+  /** Present only when orphaned. */
+  orphanedAt?: string;
+  /** Present only when orphaned: the usages in the last live build that used it. */
+  lastUsages?: LiveMediaUsage[];
+  sha256: string;
+  commit: string;
+  publishedAt: string;
+  usages: LiveMediaUsage[];
+}
+
+export interface MediaItemSummary extends MediaItemFields {
+  /** Number of versions. */
+  versions: number;
 }
 
 export interface MediaList {
   /** The project slug. */
   project: string;
   items: MediaItemSummary[];
+  /** True when the list was cut at 500 items. */
+  truncated: boolean;
 }
 
-export interface MediaItemDetail extends Omit<MediaItemSummary, 'versions'> {
+export interface MediaItemDetail extends MediaItemFields {
   /** Newest first. */
-  versions: MediaVersionFields[];
+  versions: (MediaVersion | PurgedMediaVersion)[];
 }
 
 /** The by-id media endpoint, unchanged from before the read API; its shape is the site's. */
 export type MediaAsset = Record<string, unknown>;
+
+/** `GET /client-assets`: the site's copy of the kit's browser scripts. */
+export interface ClientAssets {
+  /** Versioned URL of the Mermaid script; null when the site has none. */
+  mermaid: string | null;
+}

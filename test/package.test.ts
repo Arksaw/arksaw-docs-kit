@@ -1,7 +1,9 @@
 // Smoke tests against the built package in dist/, the way consumers load it.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
+import { build } from 'esbuild';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { makeProject, MANIFEST } from './helpers';
@@ -92,7 +94,7 @@ describe('built package', () => {
   });
 
   it('loads @arksaw/docs-kit/client with require() and import, with declarations', () => {
-    const names = 'ApiError,apiPath,createClient,isReadCommand,normaliseSite,readCommands,runReadCommand';
+    const names = 'ApiError,InvalidRequestError,apiUrl,createClient,isReadCommand,normaliseSite,readCommands,runReadCommand';
     const cjs = node(['--no-experimental-require-module', '-e', `console.log(Object.keys(require('@arksaw/docs-kit/client')).sort().join(','))`]);
     expect(cjs.trim()).toBe(names);
     const esm = node(['--input-type=module', '-e', `import * as c from '@arksaw/docs-kit/client'; console.log(Object.keys(c).sort().join(','), c.isReadCommand(['docs', 'ls', 'x']))`]);
@@ -100,7 +102,40 @@ describe('built package', () => {
     for (const f of ['dist/client.d.ts', 'dist/client.d.mts', 'dist/client.cjs', 'dist/client.mjs']) expect(existsSync(path.join(repo, f))).toBe(true);
     // The client is self-contained: it imports nothing, so a browser bundler needs no Node shims.
     for (const f of ['dist/client.cjs', 'dist/client.mjs']) {
-      expect(readFileSync(path.join(repo, f), 'utf8')).not.toMatch(/\brequire\(|^import .* from|\bprocess\./m);
+      expect(readFileSync(path.join(repo, f), 'utf8')).not.toMatch(/\brequire\(|^\s*import\b|\bimport\(|^\s*export .* from|\bprocess\.|__dirname|import\.meta/m);
+    }
+    expect(readdirSync(path.join(repo, 'dist')).filter((f) => f.startsWith('chunk-'))).toEqual([]);
+  });
+
+  it('the built client bundles for a browser with no import at all', async () => {
+    for (const f of ['dist/client.mjs', 'dist/client.cjs']) {
+      const imports: string[] = [];
+      const result = await build({
+        entryPoints: [path.join(repo, f)],
+        bundle: true,
+        platform: 'browser',
+        format: 'esm',
+        minify: true,
+        write: false,
+        logLevel: 'silent',
+        plugins: [
+          {
+            name: 'no-imports',
+            setup(b) {
+              b.onResolve({ filter: /.*/ }, (args) => {
+                if (args.kind === 'entry-point') return undefined;
+                imports.push(args.path);
+                return { errors: [{ text: `${f} imports ${args.path}` }] };
+              });
+            },
+          },
+        ],
+      });
+      expect(imports, f).toEqual([]);
+      expect(result.errors, f).toEqual([]);
+      const code = result.outputFiles[0]!.text;
+      expect(code, f).not.toMatch(/\bprocess\.|\brequire\(|__dirname/);
+      if (f.endsWith('.mjs')) console.log(`built client, browser bundle: ${Buffer.byteLength(code)} bytes minified, ${gzipSync(code).length} gzipped`);
     }
   });
 

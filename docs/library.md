@@ -59,21 +59,21 @@ Inlined diagrams switch on the system theme, and also on a `data-theme="light"` 
 
 ## Read client
 
-`@arksaw/docs-kit/client` is a second entry point, for the site's read API (`CONTRACT.md` section 9). It runs in a browser as well as in Node: it uses only `fetch`, imports nothing else, and is about 20 KB minified (7 KB gzipped).
+`@arksaw/docs-kit/client` is a second entry point, for the site's read API (`CONTRACT.md` section 9). It runs in a browser as well as in Node: it uses only `fetch`, imports nothing else, and is about 24 KB minified (9 KB gzipped).
 
 ```ts
 import { createClient, runReadCommand, isReadCommand } from '@arksaw/docs-kit/client';
 
-const client = createClient({ baseUrl: 'https://projects.arksaw.com' }); // token: a CLI token, optional
+const client = createClient({ baseUrl: 'https://projects.arksaw.com' }); // token, signal: optional
 const { results } = await client.search('battery sag');
 const page = await client.page('docs-kit', 'format/media', { format: 'markdown' });
 
 // A terminal: the same read commands as the arksaw-docs binary.
 if (isReadCommand(argv)) {
-  const code = await runReadCommand(argv, { client, stdout: write, stderr: write, columns: 80, color: true });
+  const code = await runReadCommand(argv, { client, stdout: write, stderr: write, columns: 80, color: true, signal });
 }
 ```
 
-The client has one method per read endpoint (`projects`, `project`, `docs`, `page`, `pageSource`, `updates`, `update`, `notes`, `note`, `tags`, `tag`, `search`, `media`, `mediaItem`, `mediaAsset`, `session`, `openapi`) and `get(path)` for any other. A failed request rejects with an `ApiError` carrying `status` (0 when the site could not be reached), `code` (the API's `error`, or `network_error`, `invalid_response`) and the API's `message`.
+The client has one method per read endpoint (`projects`, `project`, `docs`, `page`, `pageSource`, `updates`, `update`, `notes`, `note`, `tags`, `tag`, `search`, `media`, `mediaItem`, `mediaAsset`, `session`, `openapi`, `clientAssets`) and `get(path)` for any other; `get` and `apiUrl(baseUrl, path)` accept only paths that resolve below `/api/v1/`, and throw `InvalidRequestError` otherwise. `withSignal(signal)` returns the same client with its requests cancelled by an `AbortSignal`. A failed request rejects with an `ApiError` carrying `status` (0 when the site could not be reached or the request was cancelled), `code` (the API's `error`, or `network_error`, `aborted`, `invalid_response`) and the API's `message`.
 
-`runReadCommand(argv, io)` parses the arguments itself (no commander), writes through `io.stdout` and `io.stderr`, and returns the exit code: 0, 1 for a failed request, 2 for bad usage. `readCommands` describes every command, for completion or help. Other `arksaw-docs` commands, such as `check` or `publish`, print one line saying they need the installed CLI.
+`runReadCommand(argv, io)` parses the arguments itself (no commander), writes through `io.stdout` and `io.stderr`, and returns the exit code: 0, 1 for a failed request, 2 for bad usage, 130 when `io.signal` cancelled it. It removes control and bidi characters from everything the site sent before writing it (see the [CLI reference](cli.md#reading-published-docs)); `io.terminal` (default true) refuses `--raw`. `readCommands` describes every command, for completion or help. Other `arksaw-docs` commands, such as `check` or `publish`, print one line saying they need the installed CLI.

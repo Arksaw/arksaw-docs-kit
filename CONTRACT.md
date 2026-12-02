@@ -462,20 +462,29 @@ Where orphaned items are shown. They are never in the body of a page.
 
 An item that is still used on some page is not orphaned, even if it was dropped from another.
 
-Public read API, no authentication, live builds only:
+Read API, live builds only, with the visibility rules of section 9 (a public project needs no
+authentication). Optional fields are omitted when they do not apply, never `null` unless stated.
+Every URL is absolute.
 
-- `GET /api/v1/projects/:slug/media` → `{ project, items }`, `project` being the slug. Each item
-  has `kind`, `slug`, `url` (its history page, section 7), `versions` (a count), `orphaned`,
-  `orphanedAt` and `lastUsages` (both only when orphaned; `lastUsages` entries have the shape of
-  `usages` below), and the current version's fields. `?orphaned=only|exclude` filters; the
-  default returns both. Project and page responses that carry `orphanedMedia` use this item
-  shape.
-- `GET /api/v1/projects/:slug/media/:kind/:assetSlug` → the item with `versions`, newest first.
-  Each version has `sha256`, `commit`, `publishedAt`, `usages` (`in`, `path`, `alt`, `caption`),
-  and how to show it: `src` and `sources` (`{ src, type, width }[]`, the renditions) for an
-  image, `src` for a diagram (the sanitised SVG),
-  `poster` and, when kept, `src` for a video, `content` for Mermaid, `src` for an OpenAPI
-  document.
+- `GET /api/v1/projects/:slug/media` → `{ project, items, truncated }`: `project` is the slug,
+  `truncated` is true when the list was cut at 500 items. Each item has `kind`, `slug`, `id`
+  (the current version's asset id), `url` (its history page, section 7), `versions` (a count),
+  `orphaned`, `orphanedAt` and `lastUsages` (both only when orphaned), and the current version's
+  fields: `sha256`, `commit`, `publishedAt`, `usages`, and the display fields below. An item's
+  `usages` and `lastUsages` entries are `{ in, path, alt, caption, title, url }`: `title` is the
+  page's or update's title in that build (`null` only for records older than titles whose page
+  is gone), `url` its URL in the live build or `null` when it no longer exists.
+  `?orphaned=only|exclude` filters; the default returns both. Project, page and update responses
+  that carry `orphanedMedia` use this item shape.
+- `GET /api/v1/projects/:slug/media/:kind/:assetSlug` → the item (as above) with `versions`, an
+  array, newest first. A version is `{ number, current, purged: false, sha256, commit,
+  publishedAt, usages, ...display fields }`, its `usages` being `{ in, path, alt, caption, title
+  }`; `number` counts from 1 and `current` marks the version the live build shows. A version an
+  admin purged is only `{ number, current, purged: true, purgedAt }`.
+- Display fields: `mimeType`; `width` and `height` when known (images, diagrams); `src` and
+  `sources` (`{ src, type, width }[]`, the renditions) for an image, `src` for a diagram (the
+  sanitised SVG), `poster` and, when kept, `src` for a video, `content` (and `src`) for Mermaid,
+  `src` for an OpenAPI document.
 - `GET /api/v1/projects/:slug/media/:id` (by asset id) stays as it is.
 
 ## 9. Read API (arksaw-site serves; the site's own frontend and `arksaw-docs` read commands call)
@@ -511,13 +520,14 @@ Responses that depend on nothing private send `Access-Control-Allow-Origin: *`.
   → `{ path, title, summary, headings, features, html, markdown, sourcePath, previous, next,
   orphanedMedia, url }`. `html` is final (placeholders already resolved, safe to insert inside
   an `ak-content` element). `markdown` is the page's source file as written, front matter
-  included. `previous` and `next` are `{ path, title }` or `null`. `?format=html|markdown` leaves
+  included, or `null` when the site has not stored it (builds that went live before sources
+  were kept and whose bundle is gone). `previous` and `next` are `{ path, title }` or `null`. `?format=html|markdown` leaves
   the other one out. With `Accept: text/markdown` the response is the source alone.
 - `GET /projects/:slug/updates?limit=&cursor=` → `{ updates: UpdateSummary[], nextCursor }`;
   `nextCursor` is an opaque string, or `null` after the last page.
   `UpdateSummary`: `slug`, `title`, `date`, `summary`, `tags`, `url`.
 - `GET /projects/:slug/updates/:updateSlug` → `UpdateSummary` plus `headings`, `features`,
-  `html`, `markdown`.
+  `html`, `markdown` (or `null`, as for pages) and `orphanedMedia`.
 - `GET /notes?limit=&cursor=` → `{ notes: NoteSummary[], nextCursor }` and `GET /notes/:slug`
   → the update detail shape, for every published note whether or not it came from a
   repository. `NoteSummary` is `UpdateSummary` plus `project` (slug or `null`); the detail also
@@ -531,6 +541,9 @@ Responses that depend on nothing private send `Access-Control-Allow-Origin: *`.
   `**…**`. Searches titles, headings and body text of live builds. `limit` defaults to 20, at
   most 50. `400 invalid_query` when `q` is empty.
 - `GET /openapi.json` → the OpenAPI 3.1 description of this API, generated from the code.
+- `GET /client-assets` → `{ mermaid }`: the versioned URL of the kit's Mermaid script as the site
+  serves it, or `null` when the site has none.
+- Search may answer `503 busy` when it is overloaded, and `429` past its rate limit.
 
 Lists that take `limit` default to 20 and accept at most 100. Unknown slugs and paths are
 `404 not_found`. Every `url` is absolute.
@@ -545,22 +558,31 @@ export function createClient(options: {
   baseUrl: string;                        // the site, e.g. https://projects.arksaw.com
   fetch?: typeof fetch;                   // defaults to the global one
   token?: string;                         // a CLI token; omit for public reading
+  signal?: AbortSignal;                   // cancels every request
 }): Client;                               // one typed method per endpoint above and in section 8
 
 export interface Client {
   readonly baseUrl: string;               // normalised: no trailing slash
   readonly authenticated: boolean;        // true when requests carry a token
+  withSignal(signal: AbortSignal | undefined): Client;
   get<T>(path: string, query?: Record<string, string | number | undefined>): Promise<T>;
   session(); projects({ tag? }); project(slug); docs(slug);
   page(slug, path?, { format? }); pageSource(slug, path?);   // pageSource: Accept: text/markdown
   updates(slug, { limit?, cursor? }); update(slug, updateSlug);
   notes({ limit?, cursor? }); note(slug); tags(); tag(tag);
   search(q, { project?, limit? }); media(slug, { orphaned? }); mediaItem(slug, kind, assetSlug);
-  mediaAsset(slug, assetId); openapi();
+  mediaAsset(slug, assetId); openapi(); clientAssets();
 }
 
-// A failed request. status 0: the site could not be reached. code: the API's `error`, else
-// `network_error`, `invalid_response` (a 2xx that is not JSON) or `http_<status>`.
+// The URL of a read endpoint; throws InvalidRequestError unless it resolves (as fetch resolves
+// it) below the site's /api/v1/. Absolute URLs, "..", and encoded or double-encoded dot segments
+// and slashes are refused. Every client method goes through it; a "." or ".." slug is refused.
+export function apiUrl(baseUrl: string, path: string): string;
+export class InvalidRequestError extends Error {}
+
+// A failed request. status 0: the site could not be reached, or the request was cancelled.
+// code: the API's `error`, else `network_error`, `aborted`, `invalid_response` (a 2xx that is
+// not JSON) or `http_<status>`.
 export class ApiError extends Error { status: number; code: string; url: string }
 
 export interface CommandIo {
@@ -569,12 +591,15 @@ export interface CommandIo {
   stderr(text: string): void;
   columns?: number;                       // for wrapping; no wrapping when absent
   color?: boolean;                        // bold and dim ANSI styling; default false
+  terminal?: boolean;                     // stdout is a terminal (always in a browser);
+                                          // default true; --raw is refused when true
   program?: string;                       // how suggested commands start; default "arksaw-docs",
                                           // "" for bare commands
   connect?(site: string): Client | Promise<Client>;   // the client for --site <url>; default:
                                           // createClient({ baseUrl: site }), with no token
   explain?(error: ApiError, client: Client): string | undefined;  // extra stderr line(s) after a
                                           // failed request, e.g. how to fix a bad token
+  signal?: AbortSignal;                   // cancels the command's requests; exit code 130
 }
 
 export const readCommands: CommandSpec[]; // name, summary, usage, arguments and options
@@ -602,7 +627,8 @@ command behaves the same in both. The read commands:
 | `api <path>` | the raw JSON of any read endpoint |
 
 Every read command takes `--json` (the API response, unformatted), `--site <url>` and `--help`;
-`help` (or no arguments) and `<group> --help` (`docs`, `updates`, `media`) list the commands.
+`help` (or no arguments) and `<group> --help` (`docs`, `updates`, `media`) list the commands;
+`isReadCommand(['help'])` is true (the binary keeps a bare `help` for its own help).
 `--json` prints the response of the request the command makes: `docs read` asks for
 `?format=markdown`, so its JSON has no `html`. Output without `--json` is plain text meant to be
 read by a person or a language model: no colour unless the terminal supports it, no decoration
@@ -612,10 +638,29 @@ and `updates read` print the `markdown` field exactly. A failed request prints t
 usage exits 2. `updates read` is always the subcommand, so a project whose slug is `read` lists
 its updates with `api /projects/read/updates`.
 
+Output safety. Everything the site returns is written by a project's authors and treated as
+untrusted:
+
+- In text output, C0 (newline and tab included), DEL, C1, U+2028/2029 and bidi controls
+  (U+061C, U+200E, U+200F, U+202A-202E, U+2066-2069) in any value become a space; in page and
+  update sources and Mermaid `content` newline and tab are kept and the rest removed. Error
+  messages from the site get the same treatment. This holds for terminals and pipes; `docs read
+  --raw` and `updates read --raw` print the source byte for byte and are refused when
+  `io.terminal` is true.
+- `--json` escapes C1, U+2028/2029 and bidi controls as `\uXXXX` as well as what JSON escapes.
+- In suggested commands and in `docs ls` paths, a value from the site is shell-quoted (single
+  quotes) unless it is only letters, digits and `@%+=:,./_-` and does not start with `-`; a
+  suggested command puts `--` before its positional arguments when one starts with `-`.
+- `docs read` accepts a page URL in place of slug and path only on the selected site.
+- A page or update whose `markdown` is `null` is reported as having no stored source (exit 1).
+
 In the browser terminal every other `arksaw-docs` command (`check`, `publish`, `login` and the
 rest) prints one line saying it needs the installed CLI, and exits 1; `runReadCommand` does this
 itself for those names.
 
 The binary resolves the site as its other commands do (`--site`, `$ARKSAW_SITE`, the default)
-and sends a token only when it has one: `$ARKSAW_TOKEN`, else the stored login for that exact
-site if it has not expired. Public reading never needs a login.
+and sends a token only when it has one: `$ARKSAW_TOKEN`, only to the selected site
+(`$ARKSAW_SITE`, else the default) and never to a different `--site`; else the stored login for
+that exact site if it has not expired. Public reading never needs a login. An invalid or refused
+`--site` (or `$ARKSAW_SITE`, for a command that needs it) exits 2; `--help` does not need a
+valid site.

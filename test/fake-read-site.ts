@@ -24,6 +24,10 @@ export class FakeReadSite {
   requests: { method: string; path: string; auth?: string; accept?: string; userAgent?: string }[] = [];
   /** Answer every request with an HTML page and this status. */
   html: number | null = null;
+  /** Answer a request (path with query) with this JSON body (status 200) instead of the content below. */
+  override: ((path: string) => unknown) | null = null;
+  /** Answer search with 503 busy. */
+  busy = false;
 
   async start(): Promise<void> {
     this.server = createServer((req, res) => {
@@ -131,7 +135,8 @@ export class FakeReadSite {
       headings: [],
       features: [],
       html: `<p>Update ${n}</p>`,
-      markdown: `# Update ${n}\n\nText ${n}.`,
+      markdown: n === 2 ? null : `# Update ${n}\n\nText ${n}.`,
+      orphanedMedia: [],
     }));
   }
 
@@ -146,9 +151,11 @@ export class FakeReadSite {
         commit: SHA,
         publishedAt: '2026-11-30T10:00:00Z',
         usages: [
-          { in: 'page', path: 'format/media', alt: 'The wiring', caption: 'How it connects' },
-          { in: 'page', path: 'format/media', alt: 'Again', caption: '' },
+          { in: 'page', path: 'format/media', alt: 'The wiring', caption: 'How it connects', title: 'Media', url: `${this.url}/projects/docs-kit/docs/format/media` },
+          { in: 'page', path: 'format/media', alt: 'Again', caption: '', title: 'Media', url: `${this.url}/projects/docs-kit/docs/format/media` },
         ],
+        mimeType: 'image/png',
+        id: 'a1',
         src: `${this.url}/media/ab.png`,
         sources: [{ src: `${this.url}/media/ab-800.webp`, type: 'image/webp', width: 800 }],
         url: `${this.url}/projects/docs-kit/media/image/wiring`,
@@ -159,7 +166,9 @@ export class FakeReadSite {
         versions: 1,
         orphaned: true,
         orphanedAt: '2026-11-20T10:00:00Z',
-        lastUsages: [{ in: 'update', path: '2026-11-01-update-1', alt: '', caption: 'Flow' }],
+        lastUsages: [{ in: 'update', path: '2026-11-01-update-1', alt: '', caption: 'Flow', title: 'Update 1', url: null }],
+        mimeType: 'text/vnd.mermaid',
+        id: 'a2',
         sha256: 'cd'.repeat(32),
         commit: SHA,
         publishedAt: '2026-11-10T10:00:00Z',
@@ -181,6 +190,10 @@ export class FakeReadSite {
       ...(req.headers.accept ? { accept: req.headers.accept } : {}),
       ...(req.headers['user-agent'] ? { userAgent: req.headers['user-agent'] } : {}),
     });
+    if (this.override) {
+      const body = this.override(`${p}${url.search}`);
+      if (body !== undefined) return this.json(res, 200, body);
+    }
     if (this.html !== null) {
       res.writeHead(this.html, { 'Content-Type': 'text/html' }).end('<html><body>Bad gateway</body></html>');
       return;
@@ -202,6 +215,7 @@ export class FakeReadSite {
     }
     if (p === '/api/v1/search') {
       const query = q.get('q') ?? '';
+      if (this.busy) return this.json(res, 503, { error: 'busy', message: 'search is busy' });
       if (!query.trim()) return this.json(res, 400, { error: 'invalid_query', message: 'q is empty' });
       const results: SearchResult[] = [
         { project: 'docs-kit', type: 'page', path: 'format/media', title: 'Media', snippet: 'Write **alt text** and a\ncaption for every image.', url: `${this.url}/projects/docs-kit/docs/format/media` },
@@ -257,17 +271,36 @@ export class FakeReadSite {
     if (sub === '/media') {
       const o = q.get('orphaned');
       const items = this.mediaItems().filter((i) => (o === 'only' ? i.orphaned : o === 'exclude' ? !i.orphaned : true));
-      return this.json(res, 200, { project: slug, items });
+      return this.json(res, 200, { project: slug, items, truncated: false });
     }
     const mm = /^\/media\/([^/]+)\/([^/]+)$/.exec(sub);
     if (mm) {
       const item = this.mediaItems().find((i) => i.kind === mm[1] && i.slug === decodeURIComponent(mm[2]!));
       if (!item) return this.notFound(res, `media ${mm[1]}/${mm[2]}`);
       const { versions: _n, ...rest } = item;
-      const current = { sha256: item.sha256, commit: item.commit, publishedAt: item.publishedAt, usages: item.usages, src: item.src, content: item.content };
+      const usages = item.usages.map(({ in: i, path, alt, caption, title }) => ({ in: i, path, alt, caption, title }));
+      const current = {
+        number: item.slug === 'wiring' ? 3 : 1,
+        current: true,
+        purged: false as const,
+        mimeType: item.mimeType,
+        sha256: item.sha256,
+        commit: item.commit,
+        publishedAt: item.publishedAt,
+        usages,
+        ...(item.src ? { src: item.src } : {}),
+        ...(item.content ? { content: item.content } : {}),
+      };
       const detail: MediaItemDetail = {
         ...rest,
-        versions: item.slug === 'wiring' ? [current, { sha256: 'ef'.repeat(32), commit: 'f'.repeat(40), publishedAt: '2026-11-01T10:00:00Z', usages: [{ in: 'page', path: 'format/media', alt: 'Old wiring', caption: '' }], src: `${this.url}/media/ef.png` }] : [current],
+        versions:
+          item.slug === 'wiring'
+            ? [
+                current,
+                { number: 2, current: false, purged: true, purgedAt: '2026-11-15T10:00:00Z' },
+                { number: 1, current: false, purged: false, mimeType: 'image/png', sha256: 'ef'.repeat(32), commit: 'f'.repeat(40), publishedAt: '2026-11-01T10:00:00Z', usages: [{ in: 'page', path: 'format/media', alt: 'Old wiring', caption: '', title: 'Media' }], src: `${this.url}/media/ef.png` },
+              ]
+            : [current],
       };
       return this.json(res, 200, detail);
     }

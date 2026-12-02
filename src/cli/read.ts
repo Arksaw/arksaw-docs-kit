@@ -1,8 +1,9 @@
 // The read commands in the binary (CONTRACT.md section 9): `arksaw-docs projects`, `docs ls`,
 // `docs read`, `search` and the rest run the browser-safe implementation in src/client with Node's
-// fetch, the site from --site / $ARKSAW_SITE, and a token only when one is at hand.
+// fetch, the site from --site / $ARKSAW_SITE, and a token only when one is at hand: never one
+// meant for another site.
 
-import { ApiError, createClient, isReadCommand, runReadCommand, type Client } from '../client';
+import { ApiError, createClient, isReadCommand, runReadCommand, type Client, type CommandIo } from '../client';
 import { storedToken } from './api';
 import { siteUrl, type Context } from './context';
 
@@ -30,12 +31,17 @@ export function readArgv(argv: string[]): string[] | null {
     } else break;
   }
   const rest = argv.slice(i);
+  // "help" alone stays commander's (it lists the read commands too); "help <read command>" is ours.
+  if (rest[0] === 'help') return rest.length > 1 && isReadCommand(rest.slice(1)) ? [...site, ...rest] : null;
   return isReadCommand(rest) ? [...site, ...rest] : null;
 }
 
-/** The token for reading `site`: $ARKSAW_TOKEN, else the stored login for exactly that site, else none. */
-async function readToken(ctx: Context, site: string): Promise<{ token?: string; source: TokenSource }> {
-  if (ctx.env.ARKSAW_TOKEN) return { token: ctx.env.ARKSAW_TOKEN, source: 'env' };
+/**
+ * The token for reading `site`: $ARKSAW_TOKEN when `site` is the selected site ($ARKSAW_SITE, else
+ * the default), never a different --site; else the stored login for exactly that site; else none.
+ */
+async function readToken(ctx: Context, site: string, selected: string | null): Promise<{ token?: string; source: TokenSource }> {
+  if (ctx.env.ARKSAW_TOKEN && site === selected) return { token: ctx.env.ARKSAW_TOKEN, source: 'env' };
   const stored = await storedToken(site);
   if (!stored) return { source: 'none' };
   if ('expired' in stored) return { source: 'expired-login' };
@@ -52,9 +58,15 @@ export async function readCommand(ctx: Context, argv: string[]): Promise<number>
     return ctx.fetch(input, { ...init, headers });
   };
 
+  let selected: string | null = null;
+  try {
+    selected = siteUrl(ctx);
+  } catch {
+    /* reported when a command needs the default site */
+  }
   const connect = async (raw?: string): Promise<Client> => {
     const site = siteUrl(ctx, raw);
-    const { token, source } = await readToken(ctx, site);
+    const { token, source } = await readToken(ctx, site, selected);
     const client = createClient({ baseUrl: site, fetch: nodeFetch, ...(token ? { token } : {}) });
     sources.set(client, source);
     return client;
@@ -72,15 +84,27 @@ export async function readCommand(ctx: Context, argv: string[]): Promise<number>
     return undefined;
   };
 
-  const client = await connect();
-  return runReadCommand(argv, {
-    client,
+  // The default site's client; an invalid $ARKSAW_SITE fails only a command that needs it, not --help.
+  let client: Client | undefined;
+  let failure: unknown;
+  try {
+    client = await connect();
+  } catch (err) {
+    failure = err;
+  }
+  const io: CommandIo = {
+    get client(): Client {
+      if (!client) throw failure;
+      return client;
+    },
     stdout: (t) => ctx.out(t),
     stderr: (t) => ctx.err(t),
     columns: ctx.outTty ? ctx.columns : undefined,
     color: Boolean(ctx.outTty) && !('NO_COLOR' in ctx.env) && ctx.env.TERM !== 'dumb',
+    terminal: Boolean(ctx.outTty),
     program,
     connect,
     explain,
-  });
+  };
+  return runReadCommand(argv, io);
 }
