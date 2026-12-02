@@ -1,0 +1,10 @@
+{
+  // The browser scripts in src/client, and the tests that drive them in a browser: DOM types.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node"]
+  },
+  "include": ["src/client", "test/browser"],
+  "exclude": []
+}
