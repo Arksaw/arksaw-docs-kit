@@ -1,7 +1,7 @@
 // Smoke tests against the built package in dist/, the way consumers load it.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { makeProject, MANIFEST } from './helpers';
@@ -63,13 +63,27 @@ describe('built package', () => {
   it('points clientAssets at the built Mermaid script from both formats', () => {
     const cjs = node(['-e', `const k = require('@arksaw/docs-kit'); console.log(k.clientAssets.mermaid)`]).trim();
     const esm = node(['--input-type=module', '-e', `import { clientAssets } from '@arksaw/docs-kit'; console.log(clientAssets.mermaid)`]).trim();
-    expect(cjs).toBe(path.join(repo, 'dist/client/mermaid.js'));
+    expect(cjs).toBe(path.join(repo, 'dist/browser/mermaid.js'));
     expect(esm).toBe(cjs);
     expect(existsSync(cjs)).toBe(true);
+    // The package export a bundling consumer can resolve instead.
+    expect(node(['-e', `console.log(require.resolve('@arksaw/docs-kit/mermaid.js'))`]).trim()).toBe(cjs);
+  });
+
+  it('ships licence notices for everything bundled into the Mermaid script', () => {
+    const script = readFileSync(path.join(repo, 'dist/browser/mermaid.js'), 'utf8');
+    expect(script.startsWith('/*! @arksaw/docs-kit')).toBe(true);
+    expect(script.slice(0, 300)).toContain('THIRD_PARTY_NOTICES.txt');
+    const notices = readFileSync(path.join(repo, 'dist/browser/THIRD_PARTY_NOTICES.txt'), 'utf8');
+    for (const name of ['mermaid', 'katex', 'cytoscape', 'd3-sankey', 'chevrotain', 'dompurify', 'elkjs', 'khroma', 'dagre-d3-es']) {
+      expect(notices, name).toMatch(new RegExp(`^${name} \\d`, 'm'));
+    }
+    expect(notices).toContain('used under EPL-2.0');
+    expect(notices).not.toMatch(/^License: see/m);
   });
 
   it('ships type declarations for both formats', () => {
-    for (const f of ['dist/index.d.ts', 'dist/index.d.mts', 'dist/index.cjs', 'dist/index.mjs', 'dist/cli.cjs', 'dist/client/mermaid.js']) {
+    for (const f of ['dist/index.d.ts', 'dist/index.d.mts', 'dist/index.cjs', 'dist/index.mjs', 'dist/cli.cjs', 'dist/browser/mermaid.js']) {
       expect(existsSync(path.join(repo, f))).toBe(true);
     }
   });
@@ -80,7 +94,7 @@ describe('built package', () => {
     for (const name of ['ci', 'media', 'review', 'setup', 'update', 'write']) {
       expect(files).toContain(`skills/arksaw-docs-${name}/SKILL.md`);
     }
-    expect(files).toEqual(expect.arrayContaining(['action.yml', 'dist/cli.cjs', 'dist/index.cjs', 'dist/client/mermaid.js', 'package.json']));
+    expect(files).toEqual(expect.arrayContaining(['action.yml', 'dist/cli.cjs', 'dist/index.cjs', 'dist/browser/mermaid.js', 'dist/browser/THIRD_PARTY_NOTICES.txt', 'package.json']));
     expect(files.some((f) => f.startsWith('src/') || f.startsWith('test/'))).toBe(false);
   });
 

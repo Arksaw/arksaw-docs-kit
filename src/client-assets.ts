@@ -1,18 +1,31 @@
 // Browser scripts the kit ships next to the library (CONTRACT.md section 3, clientAssets).
 
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 /**
- * The folder holding the built browser scripts. The library runs from dist/ (as index.cjs,
- * index.mjs or cli.cjs); in the kit's own tests it runs from src/, and the scripts are in dist/.
+ * The built Mermaid script. Next to the library when it runs from dist/ (index.cjs, index.mjs or
+ * cli.cjs) or from src/ in the kit's own tests; otherwise (the kit bundled into a consumer's own
+ * build) resolved through the package's "./mermaid.js" export.
  */
-function clientDir(): string {
+function mermaidScript(): string {
   const here = __dirname;
   const dist = path.basename(here) === 'dist' ? here : path.resolve(here, '..', 'dist');
-  return path.join(dist, 'client');
+  const local = path.join(dist, 'browser', 'mermaid.js');
+  if (existsSync(local)) return local;
+  try {
+    return createRequire(path.join(process.cwd(), 'package.json')).resolve('@arksaw/docs-kit/mermaid.js');
+  } catch {
+    return local;
+  }
 }
+
+let mermaid: string | undefined;
 
 export const clientAssets: { readonly mermaid: string } = Object.freeze({
   /** Draws Mermaid figures (`features: ['mermaid']`); the host serves it from its own origin. */
-  mermaid: path.join(clientDir(), 'mermaid.js'),
+  get mermaid(): string {
+    return (mermaid ??= mermaidScript());
+  },
 });

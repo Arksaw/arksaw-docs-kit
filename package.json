@@ -23,7 +23,9 @@
         "default": "./dist/index.cjs"
       }
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./mermaid.js": "./dist/browser/mermaid.js",
+    "./THIRD_PARTY_NOTICES.txt": "./dist/browser/THIRD_PARTY_NOTICES.txt"
   },
   "bin": {
     "arksaw-docs": "./dist/cli.cjs"
@@ -39,7 +41,7 @@
   "scripts": {
     "build": "tsup",
     "prepare": "tsup",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.client.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.browser.json",
     "lint": "eslint .",
     "test": "vitest run && vitest run --config vitest.browser.config.ts",
     "test:watch": "vitest",
