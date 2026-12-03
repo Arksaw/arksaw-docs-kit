@@ -54,6 +54,14 @@ updates: updates               # optional, default "updates"
 
 The manifest is authoritative for name, description, started and tags on the site.
 
+`docs` and `updates` are relative folders inside the project, not hidden and not in
+`node_modules`. Nothing is read through a symbolic link: a docs or updates folder that is one, or
+is reached through one (`docs: a/guide` with `a` a link), is the error `bundle.link` and is not
+compiled, previewed or published; a media, diagram, Mermaid, OpenAPI or pointer file that is one,
+or is reached through one, is the error `media.link`. Besides, every folder read must resolve
+(`realpath`) to a place inside the real project folder. This holds for `compileProject`, `check`,
+`publish`, `build` and `serve` alike.
+
 ### Pages
 
 CommonMark plus YAML front matter plus directives. Raw HTML is disabled. Front matter keys the
@@ -432,6 +440,10 @@ the updates folder, with paths relative to the project root. It contains no file
 25 MB and no media originals that have a pointer file. Total size limit 250 MB. The site must
 reject absolute paths, `..` segments, links and anything that is not a regular file or directory.
 
+The CLI packs only regular files from real folders inside the real project folder (section 2): a
+symbolic link anywhere from the project root down to a file, the manifest included, is the error
+`bundle.link` and nothing is uploaded.
+
 ## 6. HTTP API (arksaw-site serves, docs-kit calls)
 
 Base path `/api/v1`. JSON unless stated. Errors are `{ "error": "<code>", "message": "…" }`.
@@ -480,6 +492,25 @@ The CLI stores the token in `~/.config/arksaw/credentials.json`, mode 0600, keye
 
 `arksaw-docs publish` polls the status URL until `live` or `failed` and exits non-zero on failure,
 printing the diagnostics.
+
+Tokens and sites in the CLI. `publish` and `media push` send `--token` to the site in use;
+`$ARKSAW_TOKEN` only when that site is the selected one (`$ARKSAW_SITE`, else the default), the
+rule of the read commands (section 9). With `$ARKSAW_TOKEN` set and a different `--site` they stop
+with an error and send nothing, rather than fall back to another credential. In GitHub Actions the
+shared action sets `$ARKSAW_SITE` (never `--site`) and the OIDC token's audience is that site.
+
+What the CLI prints. Every string the site sends that a command prints (error codes and messages,
+the device login's code and address, build ids, status and docs URLs, diagnostics) gets the
+one-line treatment of section 9's output safety, and all output of the commands that are not read
+commands passes a last filter that turns every control character except newline and tab into a
+space and removes invisible ones. A diagnostic is always one line, `file[:line]: severity code
+message`: control characters in a file name or a message (newline included) become spaces, and a
+line that would start with `::` or `##[`, which GitHub Actions reads as a workflow command, gets
+`./` in front. The CLI itself writes no workflow commands.
+
+`arksaw-docs serve` answers only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]` with
+the port it listens on, or the address given with `--host`; when that address is every address
+(`0.0.0.0`, `::`), also any IP address with that port, never a name. Anything else gets `403`.
 
 ### Resumable media upload (CLI token only)
 

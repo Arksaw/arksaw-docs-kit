@@ -23,22 +23,42 @@ on:
 permissions: {}
 
 jobs:
+  # Pull requests, and manual runs from other branches: check only. This job cannot ask GitHub
+  # for the token that publishes, whatever a pull request's code does.
   docs:
+    if: \${{ github.event_name == 'pull_request' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # A newer run for the same pull request or branch replaces an older one.
+    concurrency:
+      group: arksaw-docs-check-\${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Arksaw/arksaw-docs-kit@v${version}
+
+  # Pushes to the default branch, and manual runs from it: check, then publish. Only this job
+  # has id-token: write, for the GitHub OIDC token that publishing sends.
+  publish:
+    if: \${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     # One publish at a time per repository, and a newer push replaces a queued older one, so an
-    # older publish can never finish last. Pull request checks cancel their own superseded runs.
+    # older publish can never finish last.
     concurrency:
-      group: \${{ github.event_name == 'pull_request' && format('arksaw-docs-check-{0}', github.ref) || 'arksaw-docs-publish' }}
-      cancel-in-progress: \${{ github.event_name == 'pull_request' }}
+      group: arksaw-docs-publish
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: Arksaw/arksaw-docs-kit@v${version}
         with:
-          publish: \${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          publish: 'true'
 `;
 }

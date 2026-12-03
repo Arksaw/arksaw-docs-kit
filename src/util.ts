@@ -1,3 +1,4 @@
+import { cleanLine } from './client/safe';
 import type { Diagnostic } from './types';
 
 const HTML_ESCAPES: Record<string, string> = {
@@ -202,7 +203,16 @@ export class Diagnostics {
 }
 
 /** "file:line: severity code message", the format `arksaw-docs check` prints. */
+/**
+ * One diagnostic is one line, whatever a file is called and whatever a site answers: control
+ * characters (newline included) become spaces and invisible ones go, as in the read commands. A
+ * file name with a newline in it could otherwise start a line of its own, and a line that starts
+ * with "::" or "##[" is a workflow command to GitHub Actions (a forged annotation, a masked
+ * value); a line that would start that way gets "./" in front.
+ */
 export function formatDiagnostic(d: Diagnostic): string {
-  const where = d.line ? `${d.file}:${d.line}` : d.file;
-  return `${where}: ${d.severity} ${d.code} ${d.message}`;
+  const file = cleanLine(d.file);
+  const where = d.line ? `${file}:${d.line}` : file;
+  const line = `${where}: ${d.severity} ${cleanLine(d.code)} ${cleanLine(d.message)}`;
+  return /^\s*(?:::|##\[)/.test(line) ? `./${line}` : line;
 }

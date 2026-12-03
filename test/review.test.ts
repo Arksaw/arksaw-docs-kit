@@ -241,12 +241,12 @@ describe('8 and 9. network commands against a flaky site', () => {
   it('8. retries failed status polls and validates the status shape', async () => {
     const root = await project();
     site.statusFailures = 3;
-    const ctx = ctxFor(root, { ARKSAW_TOKEN: token });
+    const ctx = ctxFor(root, { ARKSAW_SITE: site.url, ARKSAW_TOKEN: token });
     expect(await runCli(['--site', site.url, 'publish', '--commit', 'a'.repeat(40)], ctx)).toBe(0);
     expect(ctx.stderr.match(/status check failed \(503\)/g)).toHaveLength(3);
 
     site.statusBody = { buildId: 'x', status: 42 };
-    const bad = ctxFor(root, { ARKSAW_TOKEN: token });
+    const bad = ctxFor(root, { ARKSAW_SITE: site.url, ARKSAW_TOKEN: token });
     expect(await runCli(['--site', site.url, 'publish', '--commit', 'a'.repeat(40)], bad)).toBe(1);
     expect(bad.stderr).toContain('unexpected build status response');
     site.statusBody = undefined;
@@ -263,7 +263,7 @@ describe('8 and 9. network commands against a flaky site', () => {
     const root = await project();
     site.patchConflictForever = true;
     try {
-      await expect(mediaPushCommand(ctxFor(root, { ARKSAW_TOKEN: token }), root, site.url, 'docs/media/v.mp4', {})).rejects.toThrow(
+      await expect(mediaPushCommand(ctxFor(root, { ARKSAW_SITE: site.url, ARKSAW_TOKEN: token }), root, site.url, 'docs/media/v.mp4', {})).rejects.toThrow(
         /rejects the upload at offset 0/,
       );
     } finally {
@@ -277,7 +277,7 @@ describe('8 and 9. network commands against a flaky site', () => {
     await writeFile(path.join(root, 'docs/media/v.mp4'), Buffer.alloc(2500, 3));
     site.assetIdOverride = '../../etc/passwd';
     try {
-      await expect(mediaPushCommand(ctxFor(root, { ARKSAW_TOKEN: token }), root, site.url, 'docs/media/v.mp4', {})).rejects.toThrow(/invalid asset id/);
+      await expect(mediaPushCommand(ctxFor(root, { ARKSAW_SITE: site.url, ARKSAW_TOKEN: token }), root, site.url, 'docs/media/v.mp4', {})).rejects.toThrow(/invalid asset id/);
     } finally {
       site.assetIdOverride = undefined;
     }
@@ -289,7 +289,7 @@ describe('8 and 9. network commands against a flaky site', () => {
     await writeFile(path.join(root, 'docs/media/v.mp4'), Buffer.alloc(2600, 9));
     site.completeInProgress = 2;
     site.completeCalls = 0;
-    const ctx = ctxFor(root, { ARKSAW_TOKEN: token });
+    const ctx = ctxFor(root, { ARKSAW_SITE: site.url, ARKSAW_TOKEN: token });
     expect(await mediaPushCommand(ctx, root, site.url, 'docs/media/v.mp4', {})).toBe(0);
     expect(site.completeCalls).toBe(3);
     expect(ctx.stderr).toContain('verifying the upload');

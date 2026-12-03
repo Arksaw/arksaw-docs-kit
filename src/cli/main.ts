@@ -11,6 +11,7 @@ import { buildCommand, serveCommand } from './preview';
 import { publishCommand } from './publish';
 import { readArgv, readCommand } from './read';
 import { readCommands } from '../client';
+import { cleanOutput } from '../client/safe';
 
 declare const __VERSION__: string | undefined;
 
@@ -20,17 +21,29 @@ function int(value: string): number {
   return n;
 }
 
+/**
+ * The last filter before the terminal for every command that is not a read command (those have
+ * their own): whatever a command prints (a site's answer, a file name, an error from below), no
+ * escape sequence or other control character reaches the terminal. Newline and tab pass; so does
+ * the carriage return that starts a redrawn progress line on a terminal.
+ */
+function guarded(ctx: Context): Context {
+  const err = (t: string) => (ctx.tty && t.startsWith('\r') ? `\r${cleanOutput(t.slice(1), false)}` : cleanOutput(t, false));
+  return { ...ctx, out: (t) => ctx.out(cleanOutput(t, false)), err: (t) => ctx.err(err(t)) };
+}
+
 /** Run the CLI with `argv` (without "node" and the script). Returns the exit code. */
-export async function runCli(argv: string[], ctx: Context = defaultContext()): Promise<number> {
+export async function runCli(argv: string[], io: Context = defaultContext()): Promise<number> {
   const read = readArgv(argv);
   if (read) {
     try {
-      return await readCommand(ctx, read);
+      return await readCommand(io, read);
     } catch (err) {
-      ctx.err(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+      io.err(cleanOutput(`error: ${err instanceof Error ? err.message : String(err)}\n`, false));
       return err instanceof CliError ? err.exitCode : 1;
     }
   }
+  const ctx = guarded(io);
   let code = 0;
   const program = new Command('arksaw-docs');
   program
