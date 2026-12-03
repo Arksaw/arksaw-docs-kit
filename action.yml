@@ -26,7 +26,7 @@ runs:
   using: composite
   steps:
     - name: Set up Node.js
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
         node-version: ${{ inputs.node-version }}
 
@@ -38,7 +38,10 @@ runs:
         PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       run: |
         cd "$GITHUB_ACTION_PATH"
-        npm ci --no-audit --no-fund --loglevel=error
+        # No install scripts: this job may hold id-token: write, and no dependency's script is
+        # needed. The kit's own build (its "prepare") is run by name instead.
+        npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
+        npm run build --silent
 
     - name: Check docs
       shell: bash

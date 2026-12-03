@@ -2,6 +2,7 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { cleanLine } from '../client/safe';
 import type { Diagnostic } from '../types';
 import { formatDiagnostic } from '../util';
 import { describeError, NetworkError, publishToken, readError, request } from './api';
@@ -83,7 +84,9 @@ export async function publishCommand(ctx: Context, root: string, site: string, o
   if (!accepted || typeof accepted.buildId !== 'string' || !accepted.buildId || (accepted.statusUrl !== undefined && typeof accepted.statusUrl !== 'string')) {
     throw new CliError('the site accepted the bundle but returned an unexpected response');
   }
-  ctx.err(`build ${accepted.buildId} accepted\n`);
+  // From here on the build id and the status URL are printed: what the site sent, made safe.
+  const buildId = cleanLine(accepted.buildId);
+  ctx.err(`build ${buildId} accepted\n`);
 
   // 4. Poll until live or failed. Network errors, 5xx and 429 are retried with backoff until
   // the deadline; an expired GitHub OIDC token is replaced once.
@@ -94,7 +97,7 @@ export async function publishCommand(ctx: Context, root: string, site: string, o
   let refreshed = false;
   let pollToken = token;
   const statusUrl = new URL((accepted.statusUrl as string | undefined) || `/api/v1/builds/${encodeURIComponent(accepted.buildId)}`, `${site}/`).toString();
-  const giveUp = () => new CliError(`gave up waiting for build ${accepted.buildId}; it may still finish (${statusUrl})`);
+  const giveUp = () => new CliError(`gave up waiting for build ${buildId}; it may still finish (${cleanLine(statusUrl)})`);
   for (;;) {
     let poll: Response | null = null;
     try {
@@ -120,7 +123,7 @@ export async function publishCommand(ctx: Context, root: string, site: string, o
     failures = 0;
     refreshed = false;
     const status = parseBuildStatus(await poll.json().catch(() => null));
-    if (!status) throw new CliError(`the site returned an unexpected build status response from ${statusUrl}`);
+    if (!status) throw new CliError(`the site returned an unexpected build status response from ${cleanLine(statusUrl)}`);
     if (status.status !== last && status.status !== 'live') {
       ctx.err(`  ${status.status.replace('_', ' ')}\n`);
       last = status.status;
@@ -141,7 +144,10 @@ export async function publishCommand(ctx: Context, root: string, site: string, o
 
 const STATUSES = new Set(['queued', 'compiling', 'processing_media', 'live', 'failed']);
 
-/** Validate a build status response; null when it is not one. Malformed diagnostics are dropped. */
+/**
+ * Validate a build status response; null when it is not one. Malformed diagnostics are dropped.
+ * The build id and URL are made safe to print here; diagnostics by formatDiagnostic.
+ */
 export function parseBuildStatus(body: unknown): (Required<Pick<BuildStatus, 'buildId' | 'status'>> & { diagnostics: Diagnostic[]; url?: string }) | null {
   if (!body || typeof body !== 'object') return null;
   const b = body as Record<string, unknown>;
@@ -154,9 +160,9 @@ export function parseBuildStatus(body: unknown): (Required<Pick<BuildStatus, 'bu
       })
     : [];
   return {
-    buildId: typeof b.buildId === 'string' ? b.buildId : '',
+    buildId: typeof b.buildId === 'string' ? cleanLine(b.buildId) : '',
     status: b.status as BuildStatus['status'],
     diagnostics,
-    ...(typeof b.url === 'string' ? { url: b.url } : {}),
+    ...(typeof b.url === 'string' ? { url: cleanLine(b.url) } : {}),
   };
 }

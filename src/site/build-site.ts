@@ -1,6 +1,7 @@
 // The static preview site written by `arksaw-docs build` and served by `arksaw-docs serve`:
 // every page and update through renderHtml, with a resolver that points at local files.
 
+import { ProjectBounds } from '../compiler/bounds';
 import path from 'node:path';
 import { clientAssets } from '../client-assets';
 import { contentCss } from '../content-css';
@@ -10,7 +11,8 @@ import type { AssetRef, Build, Diagnostic, NavSection, PageFeature, ResolvedMedi
 import { escapeHtml, formatDiagnostic } from '../util';
 import { pageShell, siteCss, siteJs } from './chrome';
 
-export type SiteEntry = { kind: 'text'; body: string; type: string } | { kind: 'file'; file: string; type: string };
+/** `rel`: the project-relative path of a file entry that comes from the project (media). */
+export type SiteEntry = { kind: 'text'; body: string; type: string } | { kind: 'file'; file: string; type: string; rel?: string };
 
 export interface Site {
   files: Map<string, SiteEntry>;
@@ -85,13 +87,15 @@ export async function buildSite(build: Build, root: string, options: SiteOptions
   // placeholder that says the file lives on projects.arksaw.com. Diagrams, Mermaid and OpenAPI
   // are already in the page HTML.
   const media = new Map<string, { url: string; asset: AssetRef; local: boolean }>();
+  const bounds = new ProjectBounds(root);
   for (const asset of build.assets) {
     if (asset.kind !== 'image' && asset.kind !== 'video') continue;
     if (media.has(asset.sha256)) continue;
     const abs = path.join(root, asset.sourcePath);
-    if (await isFile(abs)) {
+    // Only a file that really is in the project: never one behind a symbolic link.
+    if ((await isFile(abs)) && !(await bounds.escape(asset.sourcePath))) {
       const url = `_media/${asset.sha256}${path.extname(asset.sourcePath).toLowerCase()}`;
-      files.set(url, { kind: 'file', file: abs, type: asset.mimeType });
+      files.set(url, { kind: 'file', file: abs, type: asset.mimeType, rel: asset.sourcePath });
       media.set(asset.sha256, { url, asset, local: true });
     } else {
       const url = `_media/${asset.sha256}.placeholder.svg`;

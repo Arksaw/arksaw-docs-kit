@@ -3,7 +3,9 @@
 import { createReadStream, watch, type FSWatcher } from 'node:fs';
 import { cp, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { isIP } from 'node:net';
 import path from 'node:path';
+import { ProjectBounds } from '../compiler/bounds';
 import { compileProject } from '../compiler/compile';
 import { loadManifest, MANIFEST_FILE } from '../compiler/manifest';
 import { Diagnostics } from '../util';
@@ -118,6 +120,27 @@ export function lookup(site: Site, urlPath: string): SiteEntry | undefined | nul
   return site.files.get(p) ?? site.files.get(`${p}.html`) ?? site.files.get(`${p}/index.html`);
 }
 
+const LOOPBACK_NAMES = ['localhost', '127.0.0.1', '[::1]'];
+const ANY_ADDRESS = new Set(['0.0.0.0', '::', '[::]']);
+
+/**
+ * Whether a request's Host header names this preview server. A page on another site can make a
+ * browser send requests here under its own name (DNS rebinding) and then read the answers, so
+ * only these are served: localhost, 127.0.0.1 and [::1] with the port the server listens on, and
+ * the address given with --host. A server listening on every address (0.0.0.0 or ::) is reached
+ * by whichever address the machine has, so it also takes any IP address, never a name: a
+ * rebinding request always carries the attacker's host name.
+ */
+export function hostAllowed(header: string | undefined, bound: { host: string; port: number }): boolean {
+  const m = /^(\[[0-9a-f:.]+\]|[^:[\]/@\s]+)(?::(\d{1,5}))?$/.exec((header ?? '').toLowerCase());
+  if (!m) return false;
+  const name = m[1]!;
+  if (Number(m[2] ?? 80) !== bound.port) return false;
+  const configured = bound.host.toLowerCase();
+  if (LOOPBACK_NAMES.includes(name) || name === (configured.includes(':') && !configured.startsWith('[') ? `[${configured}]` : configured)) return true;
+  return ANY_ADDRESS.has(configured) && isIP(name.replace(/^\[|\]$/g, '')) !== 0;
+}
+
 async function sendFile(res: ServerResponse, entry: Extract<SiteEntry, { kind: 'file' }>, range: string | undefined): Promise<void> {
   const { size } = await stat(entry.file);
   const m = range ? /^bytes=(\d*)-(\d*)$/.exec(range) : null;
@@ -183,7 +206,12 @@ export async function startServe(
   };
   await rebuild();
 
+  let bound = { host: opts.host ?? '127.0.0.1', port: opts.port ?? 8000 };
   const handle = (req: IncomingMessage, res: ServerResponse): void => {
+    if (!hostAllowed(req.headers.host, bound)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Forbidden: open the preview at the address "arksaw-docs serve" printed\n');
+      return;
+    }
     const url = req.url ?? '/';
     if (url === '/__reload') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
@@ -205,10 +233,19 @@ export async function startServe(
       res.writeHead(200, { 'Content-Type': entry.type, 'Cache-Control': 'no-store' }).end(entry.body);
       return;
     }
-    sendFile(res, entry, req.headers.range).catch(() => {
-      if (!res.headersSent) res.writeHead(404).end();
-      else res.destroy();
-    });
+    // A project file is served only while it really is in the project (it may have become a
+    // symbolic link since the build).
+    const inProject = entry.rel === undefined ? Promise.resolve(true) : new ProjectBounds(root).escape(entry.rel).then((link) => !link);
+    const range = req.headers.range;
+    void inProject
+      .then((ok) => {
+        if (ok) return sendFile(res, entry, range);
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found\n');
+      })
+      .catch(() => {
+        if (!res.headersSent) res.writeHead(404).end();
+        else res.destroy();
+      });
   };
   // Nothing a request does may take the preview down.
   const server = createServer((req, res) => {
@@ -224,13 +261,14 @@ export async function startServe(
     if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
     else socket.destroy();
   });
-  const host = opts.host ?? '127.0.0.1';
+  const host = bound.host;
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(opts.port ?? 8000, host, () => resolve());
   });
   const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : opts.port;
+  const port = typeof address === 'object' && address ? address.port : bound.port;
+  bound = { host, port };
   const url = `http://${host.includes(':') ? `[${host}]` : host}:${port}/`;
 
   const watchers: FSWatcher[] = [];

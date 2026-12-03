@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { ProjectBounds } from './bounds';
 import type { AssetRef } from '../types';
 
 /** An asset as the resolver finds it; the compiler adds its usages. */
@@ -152,7 +153,21 @@ export type MediaLookup =
 export class MediaResolver {
   private readonly cache = new Map<string, Promise<MediaLookup>>();
   private readonly textCache = new Map<string, Promise<TextLookup>>();
-  constructor(private readonly root: string) {}
+  constructor(
+    private readonly root: string,
+    private readonly bounds: ProjectBounds = new ProjectBounds(root),
+  ) {}
+
+  /** The error for a file that is, or is reached through, a symbolic link; null when it is not. */
+  private async linked(rel: string): Promise<{ ok: false; code: string; message: string } | null> {
+    const link = await this.bounds.escape(rel);
+    if (!link) return null;
+    return {
+      ok: false,
+      code: 'media.link',
+      message: `${rel} ${link === rel ? 'is a symbolic link' : `is reached through the symbolic link ${link}`}; links are not followed or published. Replace it with the file itself`,
+    };
+  }
 
   /** Read a text asset (diagram, Mermaid file, OpenAPI document) once per compile. */
   text(rel: string): Promise<TextLookup> {
@@ -166,6 +181,8 @@ export class MediaResolver {
 
   private async loadText(rel: string): Promise<TextLookup> {
     const abs = path.join(this.root, rel);
+    const link = await this.linked(rel);
+    if (link) return link;
     if (!(await isFile(abs))) return { ok: false, code: 'media.missing', message: `${rel} does not exist` };
     const info = await stat(abs);
     if (info.size > MAX_TEXT_ASSET_BYTES) {
@@ -203,6 +220,8 @@ export class MediaResolver {
     const abs = path.join(this.root, rel);
     const refRel = rel + POINTER_SUFFIX;
     const refAbs = abs + POINTER_SUFFIX;
+    const link = (await this.linked(refRel)) ?? (await this.linked(rel));
+    if (link) return link;
     if (await isFile(refAbs)) {
       const { pointer, errors } = parsePointer(await readFile(refAbs, 'utf8'));
       if (!pointer) {

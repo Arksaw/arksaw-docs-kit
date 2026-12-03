@@ -1,5 +1,6 @@
 // `login` (device flow, CONTRACT.md section 6) and `logout`.
 
+import { cleanLine } from '../client/safe';
 import { describeError, loadCredentials, readError, request, saveCredential } from './api';
 import { CliError, type Context } from './context';
 
@@ -18,7 +19,9 @@ export async function loginCommand(ctx: Context, site: string): Promise<number> 
   const start = (await res.json()) as DeviceStart;
   if (!start.device_code || !start.user_code) throw new CliError('the site returned an invalid device login response');
 
-  ctx.err(`To log in, open this page and approve the code ${start.user_code}:\n\n  ${start.verification_uri_complete || start.verification_uri}\n\nWaiting for approval...\n`);
+  // The code and the address come from the site: printed as one clean line each.
+  const page = start.verification_uri_complete || start.verification_uri;
+  ctx.err(`To log in, open this page and approve the code ${cleanLine(String(start.user_code))}:\n\n  ${cleanLine(String(page ?? ''))}\n\nWaiting for approval...\n`);
   let interval = Math.max(1, Number(start.interval) || 5) * 1000;
   const deadline = Date.now() + Math.max(1, Number(start.expires_in) || 600) * 1000;
 

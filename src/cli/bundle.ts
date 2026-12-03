@@ -5,6 +5,7 @@
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { create } from 'tar';
+import { folderLinkMessage, ProjectBounds } from '../compiler/bounds';
 import { MANIFEST_FILE } from '../compiler/manifest';
 import { MAX_BUNDLE_BYTES, MAX_BUNDLE_FILE_BYTES, mediaType, POINTER_SUFFIX } from '../compiler/media';
 import type { Build, Diagnostic, Manifest } from '../types';
@@ -21,7 +22,13 @@ export interface BundlePlan {
   diagnostics: Diagnostic[];
 }
 
-async function walk(root: string, rel: string, plan: BundlePlan, referenced: Set<string>): Promise<void> {
+async function walk(root: string, rel: string, plan: BundlePlan, referenced: Set<string>, bounds: ProjectBounds): Promise<void> {
+  // The folder every file below is read from must really be inside the project.
+  const link = await bounds.escape(rel);
+  if (link) {
+    plan.diagnostics.push({ severity: 'error', code: 'bundle.link', message: folderLinkMessage(rel, link), file: rel });
+    return;
+  }
   let entries;
   try {
     entries = await readdir(path.join(root, rel), { withFileTypes: true });
@@ -35,7 +42,7 @@ async function walk(root: string, rel: string, plan: BundlePlan, referenced: Set
     if (e.isSymbolicLink()) {
       plan.diagnostics.push({ severity: 'error', code: 'bundle.link', message: 'symbolic links cannot be published; replace it with the file itself', file: child });
     } else if (e.isDirectory()) {
-      await walk(root, child, plan, referenced);
+      await walk(root, child, plan, referenced, bounds);
     } else if (e.isFile()) {
       // A media original beside its pointer stays out: the site already has it.
       if (mediaType(e.name) && names.has(e.name + POINTER_SUFFIX)) continue;
@@ -72,18 +79,24 @@ export async function planBundle(root: string, manifest: Manifest, build?: Build
     plan.files.push({ rel: MANIFEST_FILE, bytes: manifestInfo.size });
     plan.bytes += manifestInfo.size;
   }
+  // Neither folder may be, or be reached through, a symbolic link: tar would follow a linked
+  // parent folder and pack files from wherever it points.
+  const bounds = new ProjectBounds(root);
   for (const folder of [manifest.docs, manifest.updates]) {
-    try {
-      const info = await lstat(path.join(root, folder));
-      if (info.isSymbolicLink()) {
-        plan.diagnostics.push({ severity: 'error', code: 'bundle.link', message: 'symbolic links cannot be published', file: folder });
-        continue;
+    const link = await bounds.escape(folder);
+    if (link) {
+      // The compiler reports the same thing; say it once.
+      if (!build?.diagnostics.some((d) => d.code === 'bundle.link' && d.file === folder)) {
+        plan.diagnostics.push({ severity: 'error', code: 'bundle.link', message: folderLinkMessage(folder, link), file: folder });
       }
-      if (!info.isDirectory()) continue;
+      continue;
+    }
+    try {
+      if (!(await lstat(path.join(root, folder))).isDirectory()) continue;
     } catch {
       continue;
     }
-    await walk(root, folder, plan, referenced);
+    await walk(root, folder, plan, referenced, bounds);
   }
   if (plan.bytes > MAX_BUNDLE_BYTES) {
     plan.diagnostics.push({

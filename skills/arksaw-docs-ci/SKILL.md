@@ -33,32 +33,52 @@ on:
 permissions: {}
 
 jobs:
+  # Pull requests, and manual runs from other branches: check only. This job cannot ask GitHub
+  # for the token that publishes, whatever a pull request's code does.
   docs:
+    if: ${{ github.event_name == 'pull_request' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # A newer run for the same pull request or branch replaces an older one.
+    concurrency:
+      group: arksaw-docs-check-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Arksaw/arksaw-docs-kit@v0.5.1
+
+  # Pushes to the default branch, and manual runs from it: check, then publish. Only this job
+  # has id-token: write, for the GitHub OIDC token that publishing sends.
+  publish:
+    if: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     # One publish at a time per repository, and a newer push replaces a queued older one, so an
-    # older publish can never finish last. Pull request checks cancel their own superseded runs.
+    # older publish can never finish last.
     concurrency:
-      group: ${{ github.event_name == 'pull_request' && format('arksaw-docs-check-{0}', github.ref) || 'arksaw-docs-publish' }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+      group: arksaw-docs-publish
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: Arksaw/arksaw-docs-kit@v0.5.0
+      - uses: Arksaw/arksaw-docs-kit@v0.5.1
         with:
-          publish: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          publish: 'true'
 ```
 
 What it does, and why each part is there:
 
-- **Pull requests run `check` only.** They never publish, and have no path filter, so a required "Docs" check always reports (a path-filtered required check waits forever on pull requests that do not touch docs).
-- **Pushes to the default branch, and manual runs (`workflow_dispatch`) from it, publish.** The push trigger is path-filtered to the docs, so unrelated pushes do not publish.
-- **Pin the action to a tag** (`@v0.5.0` here) and keep it in step with the kit version in the project's `package.json` (`github:Arksaw/arksaw-docs-kit#v0.5.0`), so CI checks with the same rules as your laptop. Upgrade both together.
-- **Permissions are per job**: `contents: read` for the checkout, `id-token: write` for the GitHub OIDC token publish sends. There are no stored secrets; do not add an Arksaw token secret.
-- **Concurrency**: one publish at a time per repository; a newer push replaces a queued older one, so an older publish can never finish last.
+- **Pull requests run `check` only**, in the `docs` job. They never publish, and have no path filter, so a required "Docs" check always reports (a path-filtered required check waits forever on pull requests that do not touch docs).
+- **Pushes to the default branch, and manual runs (`workflow_dispatch`) from it, publish**, in the `publish` job. The push trigger is path-filtered to the docs, so unrelated pushes do not publish.
+- **Pin the action to a tag** (`@v0.5.1` here) and keep it in step with the kit version in the project's `package.json` (`github:Arksaw/arksaw-docs-kit#v0.5.1`), so CI checks with the same rules as your laptop. Upgrade both together.
+- **Permissions are per job**: `contents: read` for the checkout in both, and `id-token: write`, for the GitHub OIDC token publish sends, on the `publish` job only. The `docs` job runs on pull requests, with whatever they change (the docs, and any generator you add), so it must never be able to ask for that token: do not grant `id-token: write` at the top of the workflow or on the `docs` job. There are no stored secrets; do not add an Arksaw token secret.
+- **Concurrency**: one publish at a time per repository; a newer push replaces a queued older one, so an older publish can never finish last. A newer check of the same pull request replaces the older one.
 - **Never publish from `pull_request_target`, `issue_comment` or `workflow_run`.** Those events run with the base repository's permissions on behalf of code or people that may not be trusted; the site rejects their tokens (`untrusted_event`).
 - **Self-hosted runners**: change `runs-on` to your runner label if you must, and never on a public repository (anyone's pull request could run code on it).
 - **Branch protection**: make the "Docs" check required on the default branch, so broken docs cannot merge.
@@ -68,7 +88,7 @@ What it does, and why each part is there:
 A page with `::openapi{src="api/openapi.yaml"}` needs that file when `check` and `publish` run. Generate it from the code rather than editing it by hand. Two ways:
 
 - **Commit the generated file** (simplest). Regenerate it in the same commit as the API change, and add a CI step on pull requests that regenerates it and fails when it differs (`git diff --exit-code docs/api/openapi.yaml`), so it cannot drift.
-- **Generate it in the docs workflow**, before the kit's action, and keep it out of git (`.gitignore`). Add steps between the checkout and `Arksaw/arksaw-docs-kit`, and add the API's source folders to the push `paths`, or API changes will not republish:
+- **Generate it in the docs workflow**, before the kit's action, and keep it out of git (`.gitignore`). Add the same steps to both jobs, between the checkout and `Arksaw/arksaw-docs-kit`, and add the API's source folders to the push `paths`, or API changes will not republish:
 
 ```yaml
   push:
@@ -91,9 +111,7 @@ A page with `::openapi{src="api/openapi.yaml"}` needs that file when `check` and
           node-version: 24
       - run: npm ci
       - run: npm run openapi -- --output docs/api/openapi.yaml   # the project's own generator
-      - uses: Arksaw/arksaw-docs-kit@v0.5.0
-        with:
-          publish: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      - uses: Arksaw/arksaw-docs-kit@v0.5.1   # in the publish job, with its "with: publish" as above
 ```
 
 Locally, run the same generator before `npx arksaw-docs check` or `serve` (a `docs:openapi` script helps), or `check` reports the file missing.
@@ -119,7 +137,7 @@ The site accepts GitHub OIDC token subjects with or without GitHub's immutable r
 | `too_large` | The bundle is over 250 MB, or a file over 25 MB. | `npx arksaw-docs media push <file>` for large media; `check` names the files. |
 | `invalid_bundle` | The upload was not a valid bundle. | Usually a CLI and site version mismatch: update the kit pin. Report it if it persists. |
 | `busy` | Another publish for this project is still running. | Re-run the job when it finishes. |
-| `401 unauthenticated` | No usable OIDC token. | Check `id-token: write` on the job. |
+| `401 unauthenticated` | No usable OIDC token. | Check `id-token: write` on the `publish` job. |
 
 ## When the build fails
 

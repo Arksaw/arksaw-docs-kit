@@ -6,6 +6,7 @@ import type { AssetRef, Build, CompileOptions, DocPage, Heading, Manifest, NavNo
 import { FORMAT_VERSION } from '../types';
 import { compareStrings, compareTuples, Diagnostics, escapeHtml, humanize, isIsoDate, SLUG, slugify, unescapeHtml } from '../util';
 import { parseSectionConfig, validatePage, type SectionConfig } from '../schema/schema';
+import { folderLinkMessage, ProjectBounds } from './bounds';
 import { loadManifest } from './manifest';
 import {
   assignHeadingIds,
@@ -156,6 +157,7 @@ export async function compileProject(rootDir: string, options: CompileOptions = 
 
 class Compiler {
   private readonly media: MediaResolver;
+  private readonly bounds: ProjectBounds;
   private readonly docs: Source[] = [];
   private readonly updates: Source[] = [];
   private readonly docsByRel = new Map<string, Source>();
@@ -187,14 +189,22 @@ class Compiler {
     private readonly diags: Diagnostics,
     private readonly options: CompileOptions,
   ) {
-    this.media = new MediaResolver(root);
+    this.bounds = new ProjectBounds(root);
+    this.media = new MediaResolver(root, this.bounds);
   }
 
   async run(): Promise<Build> {
     const { docs: docsDir, updates: updatesDir } = this.manifest;
 
     const docFiles = { md: [] as string[], sections: [] as string[], other: [] as string[] };
-    if (await isDirectory(path.join(this.root, docsDir))) {
+    // A folder that is, or is reached through, a symbolic link is not read: it could be anywhere.
+    const docsLink = await this.bounds.escape(docsDir);
+    const updatesLink = await this.bounds.escape(updatesDir);
+    if (docsLink) this.diags.error('bundle.link', folderLinkMessage(docsDir, docsLink), docsDir);
+    if (updatesLink) this.diags.error('bundle.link', folderLinkMessage(updatesDir, updatesLink), updatesDir);
+    if (docsLink) {
+      /* reported above */
+    } else if (await isDirectory(path.join(this.root, docsDir))) {
       await walk(this.root, docsDir, docFiles);
     } else {
       this.diags.error('docs.missing', `the docs folder "${docsDir}" does not exist`, 'arksaw.yaml');
@@ -209,7 +219,7 @@ class Compiler {
     }
 
     const updateFiles = { md: [] as string[], sections: [] as string[], other: [] as string[] };
-    if (await isDirectory(path.join(this.root, updatesDir))) {
+    if (!updatesLink && (await isDirectory(path.join(this.root, updatesDir)))) {
       await walk(this.root, updatesDir, updateFiles);
     }
     for (const rel of [...updateFiles.md, ...updateFiles.sections]) {

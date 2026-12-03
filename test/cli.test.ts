@@ -328,7 +328,7 @@ describe('network commands against a fake site', () => {
   it('leaves pointed-to originals out of the bundle', async () => {
     const root = await project();
     await writeFile(path.join(root, 'docs/media/clip.mp4.ref'), `asset: 7c1e4b0a-0000-4000-8000-000000000000\nsha256: ${'cd'.repeat(32)}\nbytes: 10\nkind: video\nfilename: clip.mp4\n`);
-    const ctx = ctxFor(root, { ARKSAW_TOKEN: [...site.cliTokens][0]! });
+    const ctx = ctxFor(root, { ARKSAW_SITE: site.url, ARKSAW_TOKEN: [...site.cliTokens][0]! });
     expect(await runCli(['--site', site.url, 'publish', '--commit', SHA], ctx)).toBe(0);
     const files = [...site.builds.values()].at(-1)!.files;
     expect(files).toContain('docs/media/clip.mp4.ref');
@@ -391,10 +391,10 @@ describe('network commands against a fake site', () => {
     site.failPatches = new Set([3]);
     site.patchCalls = 0;
 
-    const first = ctxFor(root, { ARKSAW_TOKEN: token });
+    const first = ctxFor(root, { ARKSAW_SITE: site.url, ARKSAW_TOKEN: token });
     await expect(mediaPushCommand(first, root, site.url, 'docs/media/flight.mp4', { retries: 0 })).rejects.toThrow(/run the same command again to resume/);
 
-    const second = ctxFor(root, { ARKSAW_TOKEN: token });
+    const second = ctxFor(root, { ARKSAW_SITE: site.url, ARKSAW_TOKEN: token });
     expect(await runCli(['--site', site.url, 'media', 'push', 'docs/media/flight.mp4'], second)).toBe(0);
     expect(second.stderr).toContain('resuming upload at');
     expect(second.stderr).toContain('uploading 100%');
@@ -409,7 +409,7 @@ describe('network commands against a fake site', () => {
     execFileSync('git', ['check-ignore', '-q', 'docs/media/flight.mp4'], { cwd: root });
 
     // Pushing again finds the asset by sha256 and leaves .gitignore alone.
-    const third = ctxFor(root, { ARKSAW_TOKEN: token });
+    const third = ctxFor(root, { ARKSAW_SITE: site.url, ARKSAW_TOKEN: token });
     expect(await runCli(['--site', site.url, 'media', 'push', 'docs/media/flight.mp4'], third)).toBe(0);
     expect(third.stderr).toContain('the site already has this file');
     expect(await readFile(path.join(root, '.gitignore'), 'utf8')).toBe('/docs/media/flight.mp4\n');
@@ -423,7 +423,7 @@ describe('network commands against a fake site', () => {
   it('rejects unsupported media and refuses plain http to remote hosts', async () => {
     const root = await project();
     await writeFile(path.join(root, 'docs/notes.pdf'), 'x');
-    const ctx = ctxFor(root, { ARKSAW_TOKEN: 't' });
+    const ctx = ctxFor(root, { ARKSAW_SITE: site.url, ARKSAW_TOKEN: 't' });
     expect(await runCli(['--site', site.url, 'media', 'push', 'docs/notes.pdf'], ctx)).toBe(1);
     expect(ctx.stderr).toContain('not a supported image or video');
     const ctx2 = ctxFor(root);

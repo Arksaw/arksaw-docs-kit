@@ -3,7 +3,8 @@
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { CliError, type Context } from './context';
+import { cleanLine } from '../client/safe';
+import { CliError, DEFAULT_SITE, siteUrl, type Context } from './context';
 
 export const API = '/api/v1';
 
@@ -13,6 +14,7 @@ export interface ApiError {
   message: string;
 }
 
+/** An error response. What the site wrote is made safe to print (one line, no control characters). */
 export async function readError(res: Response): Promise<ApiError> {
   let body: unknown = null;
   try {
@@ -23,8 +25,8 @@ export async function readError(res: Response): Promise<ApiError> {
   const b = (body ?? {}) as { error?: unknown; message?: unknown };
   return {
     status: res.status,
-    error: typeof b.error === 'string' ? b.error : `http_${res.status}`,
-    message: typeof b.message === 'string' ? b.message : res.statusText || 'request failed',
+    error: cleanLine(typeof b.error === 'string' ? b.error : `http_${res.status}`),
+    message: cleanLine(typeof b.message === 'string' ? b.message : res.statusText || 'request failed'),
   };
 }
 
@@ -135,12 +137,34 @@ async function githubOidcToken(ctx: Context, audience: string): Promise<string> 
 }
 
 /**
- * The publish token: --token or ARKSAW_TOKEN; inside GitHub Actions, a GitHub OIDC token with the
- * site URL as audience; otherwise the stored CLI login.
+ * $ARKSAW_TOKEN, when it is set and `site` is the site it is for: $ARKSAW_SITE, else the default
+ * site. It never follows --site to another site (the rule the read commands apply): there it is
+ * an error, not a silent fall back to another credential.
+ */
+function envToken(ctx: Context, site: string): string | undefined {
+  if (!ctx.env.ARKSAW_TOKEN) return undefined;
+  let selected: string | null = null;
+  try {
+    selected = siteUrl(ctx);
+  } catch {
+    /* an invalid $ARKSAW_SITE selects nothing */
+  }
+  if (site !== selected) {
+    throw new CliError(
+      `ARKSAW_TOKEN is not sent to ${site}: it goes only to $ARKSAW_SITE (${ctx.env.ARKSAW_SITE ? (selected ?? 'not a valid URL') : `unset, so ${DEFAULT_SITE}`}). Set ARKSAW_SITE to that site instead of passing --site, or unset ARKSAW_TOKEN to use the login stored for it`,
+    );
+  }
+  return ctx.env.ARKSAW_TOKEN;
+}
+
+/**
+ * The publish token: --token, or ARKSAW_TOKEN (see envToken); inside GitHub Actions, a GitHub
+ * OIDC token with the site URL as audience; otherwise the stored CLI login.
  */
 export async function publishToken(ctx: Context, site: string, option?: string): Promise<{ token: string; source: TokenSource }> {
   if (option) return { token: option, source: 'option' };
-  if (ctx.env.ARKSAW_TOKEN) return { token: ctx.env.ARKSAW_TOKEN, source: 'env' };
+  const env = envToken(ctx, site);
+  if (env) return { token: env, source: 'env' };
   if (ctx.env.GITHUB_ACTIONS === 'true') {
     if (ctx.env.ACTIONS_ID_TOKEN_REQUEST_URL && ctx.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
       return { token: await githubOidcToken(ctx, site), source: 'github-oidc' };
@@ -150,11 +174,9 @@ export async function publishToken(ctx: Context, site: string, option?: string):
   return { token: await loginToken(site), source: 'login' };
 }
 
-/** A CLI token: --token or ARKSAW_TOKEN, else the stored login. */
+/** A CLI token: --token, or ARKSAW_TOKEN (see envToken), else the stored login. */
 export async function cliToken(ctx: Context, site: string, option?: string): Promise<string> {
-  if (option) return option;
-  if (ctx.env.ARKSAW_TOKEN) return ctx.env.ARKSAW_TOKEN;
-  return loginToken(site);
+  return option || envToken(ctx, site) || loginToken(site);
 }
 
 async function loginToken(site: string): Promise<string> {
