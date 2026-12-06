@@ -66,9 +66,10 @@ export async function runCli(argv: string[], io: Context = defaultContext()): Pr
 
   program
     .command('check')
-    .description('compile the docs and report every problem; exits 1 on any error')
+    .description('compile the docs and report every problem; exits 1 on any error, or when the installed skills do not match this kit')
     .option('--drafts', 'include draft pages')
-    .action(async (o: { drafts?: boolean }) => {
+    .option('--no-skills', 'do not fail when the project\'s Claude Code skills are older than this kit, missing or retired')
+    .action(async (o: { drafts?: boolean; skills?: boolean }) => {
       code = await checkCommand(ctx, root(), o);
     });
 

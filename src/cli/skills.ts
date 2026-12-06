@@ -271,19 +271,36 @@ export async function skillsRemoveCommand(ctx: Context, projectRoot: string, opt
   return 0;
 }
 
-/** For `check`: kit skills installed from an older kit whose shipped content has changed. */
-export async function outdatedSkills(projectRoot: string): Promise<string[]> {
-  if (!existsSync(path.join(projectRoot, '.claude', 'skills'))) return [];
+export interface SkillsCurrency {
+  /** Installed from an older kit whose shipped content has since changed. */
+  outdated: string[];
+  /** Shipped by this kit and absent, in a project that has other kit skills. */
+  missing: string[];
+  /** Installed by a kit, no longer shipped by this one. */
+  retired: string[];
+}
+
+/**
+ * For `check`: how the project's kit skills compare with the ones this kit ships. A project with
+ * no kit skill at all has chosen not to use them, so nothing is reported as missing there.
+ */
+export async function skillsCurrency(projectRoot: string): Promise<SkillsCurrency> {
+  const result: SkillsCurrency = { outdated: [], missing: [], retired: [] };
+  if (!existsSync(path.join(projectRoot, '.claude', 'skills'))) return result;
   let shipped: ShippedSkill[];
   try {
     shipped = await shippedSkills();
   } catch {
-    return [];
+    return result;
   }
-  const out: string[] = [];
+  let fromKit = 0;
   for (const skill of shipped) {
     const state = stateOf(await readIfExists(skillFile(projectRoot, skill.name)), skill);
-    if (state.state === 'outdated') out.push(skill.name);
+    if (state.state === 'not-installed') result.missing.push(skill.name);
+    else if (state.state !== 'foreign') fromKit++;
+    if (state.state === 'outdated') result.outdated.push(skill.name);
   }
-  return out;
+  result.retired = await retiredSkills(projectRoot, shipped);
+  if (!fromKit && !result.retired.length) result.missing = [];
+  return result;
 }

@@ -262,9 +262,16 @@ export async function startServe(
     else socket.destroy();
   });
   const host = bound.host;
+  const wanted = opts.port ?? 8000;
   await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(opts.port ?? 8000, host, () => resolve());
+    server.once('error', (err: NodeJS.ErrnoException) => {
+      // Whatever already listens there keeps answering, so a browser on this address shows another
+      // project's preview. Say so, rather than leave a stack trace to be read as a start.
+      if (err.code === 'EADDRINUSE') {
+        reject(new CliError(`port ${wanted} on ${host} is already in use, so nothing was started: whatever answers there is not this project. Pass another port, e.g. "arksaw-docs serve --port ${wanted + 1}"`));
+      } else reject(err);
+    });
+    server.listen(wanted, host, () => resolve());
   });
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : bound.port;

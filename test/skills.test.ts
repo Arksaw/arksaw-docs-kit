@@ -1,7 +1,7 @@
 // Shipped Claude Code skills, `skills install|list|remove`, the check notice, and `init`.
 
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
@@ -176,7 +176,7 @@ describe('skills install, list and remove', () => {
     expect(await readFile(file, 'utf8')).not.toContain('(our way)');
   });
 
-  it('reports outdated skills, and check prints a notice without changing the exit code', async () => {
+  it('reports outdated skills, and check fails on them unless --no-skills is given', async () => {
     const root = await project();
     const ok = ctxFor(root);
     expect(await runCli(['check'], ok)).toBe(0);
@@ -193,15 +193,33 @@ describe('skills install, list and remove', () => {
     expect(list.stdout).toMatch(new RegExp(`${skill!.name}\\s+outdated \\(from 0\\.2\\.0\\)`));
 
     const check = ctxFor(root);
-    expect(await runCli(['check'], check)).toBe(0);
+    expect(await runCli(['check'], check)).toBe(1);
     expect(check.stdout).toBe('');
-    expect(check.stderr).toContain(`notice: 1 Claude Code skill is older than this kit (${skill!.name}); run "arksaw-docs skills install" to update`);
+    expect(check.stderr).toContain('0 errors, 0 warnings');
+    expect(check.stderr).toContain(`error: 1 Claude Code skill is older than this kit (${skill!.name}); run "arksaw-docs skills install" to update`);
+    expect(check.stderr).toContain('pass --no-skills to check the docs alone');
+
+    const lenient = ctxFor(root);
+    expect(await runCli(['check', '--no-skills'], lenient)).toBe(0);
+    expect(lenient.stderr).toContain(`notice: 1 Claude Code skill is older than this kit (${skill!.name})`);
+    expect(lenient.stderr).not.toContain('the check fails');
 
     await writeFile(path.join(root, 'docs/index.md'), '# Home\n\n[x](missing.md)\n');
     const failing = ctxFor(root);
     expect(await runCli(['check'], failing)).toBe(1);
     expect(failing.stdout).not.toContain('notice');
-    expect(failing.stderr).toContain('notice:');
+    expect(failing.stderr).toContain('error: 1 Claude Code skill is older');
+
+    // A skill the kit ships and the project lacks, and one a kit installed that is no longer shipped.
+    const [, second] = await shippedSkills();
+    await rm(path.dirname(skillFile(root, second!.name)), { recursive: true });
+    await mkdir(path.dirname(skillFile(root, 'arksaw-docs-gone')), { recursive: true });
+    await writeFile(skillFile(root, 'arksaw-docs-gone'), withProvenance(skill!.content.replace(`name: ${skill!.name}`, 'name: arksaw-docs-gone'), '0.2.0'));
+    const gaps = ctxFor(root);
+    expect(await runCli(['check'], gaps)).toBe(1);
+    expect(gaps.stderr).toContain(`error: 1 Claude Code skill this kit ships is not installed (${second!.name}); run "arksaw-docs skills install" to add it`);
+    expect(gaps.stderr).toContain('error: 1 Claude Code skill this kit no longer ships is still installed (arksaw-docs-gone)');
+    await rm(path.dirname(skillFile(root, 'arksaw-docs-gone')), { recursive: true });
 
     const update = ctxFor(root);
     expect(await runCli(['skills', 'install'], update)).toBe(0);
@@ -298,6 +316,7 @@ describe('init', () => {
     const ctx2 = ctxFor(withDocs);
     expect(await runCli(['init'], ctx2)).toBe(1);
     expect(ctx2.stderr).toContain('docs/ (not empty)');
+    expect(ctx2.stderr).toContain('becomes a public page');
     expect(existsSync(path.join(withDocs, 'arksaw.yaml'))).toBe(false);
   });
 

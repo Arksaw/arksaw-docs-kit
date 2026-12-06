@@ -1,13 +1,14 @@
 // The publish bundle (CONTRACT.md section 5): a gzipped tar of arksaw.yaml, the docs folder and
-// the updates folder. No file over 25 MB, no media original that has a pointer, 250 MB in all,
-// regular files and directories only.
+// the updates folder. No file over 25 MB, no media original that has a pointer, no draft page or
+// update, 250 MB in all, regular files and directories only.
 
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { create } from 'tar';
 import { folderLinkMessage, ProjectBounds } from '../compiler/bounds';
 import { MANIFEST_FILE } from '../compiler/manifest';
 import { MAX_BUNDLE_BYTES, MAX_BUNDLE_FILE_BYTES, mediaType, POINTER_SUFFIX } from '../compiler/media';
+import { parseYaml, splitFrontMatter } from '../compiler/yaml';
 import type { Build, Diagnostic, Manifest } from '../types';
 import { compareStrings } from '../util';
 
@@ -18,8 +19,22 @@ export interface BundleFile {
 
 export interface BundlePlan {
   files: BundleFile[];
+  /** Pages and updates with `draft: true`: never packed, so a draft stays on the author's machine. */
+  drafts: string[];
   bytes: number;
   diagnostics: Diagnostic[];
+}
+
+/**
+ * True when a Markdown file's front matter says `draft: true`, read the way the compiler reads it.
+ * A file whose front matter cannot be read is not a draft: the compiler reports it as an error.
+ */
+async function isDraft(file: string): Promise<boolean> {
+  const fm = splitFrontMatter(await readFile(file, 'utf8'));
+  if (fm.unterminated || fm.yaml === null) return false;
+  const parsed = parseYaml(fm.yaml, fm.yamlFirstLine);
+  if (parsed.errors.length || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) return false;
+  return (parsed.value as Record<string, unknown>).draft === true;
 }
 
 async function walk(root: string, rel: string, plan: BundlePlan, referenced: Set<string>, bounds: ProjectBounds): Promise<void> {
@@ -58,6 +73,12 @@ async function walk(root: string, rel: string, plan: BundlePlan, referenced: Set
         }
         continue;
       }
+      // A draft is left out of every compile, so the site has no use for it, and its author
+      // expects it to stay private until the flag is removed.
+      if (e.name.toLowerCase().endsWith('.md') && (await isDraft(path.join(root, child)))) {
+        plan.drafts.push(child);
+        continue;
+      }
       plan.files.push({ rel: child, bytes: size });
       plan.bytes += size;
     } else {
@@ -68,7 +89,7 @@ async function walk(root: string, rel: string, plan: BundlePlan, referenced: Set
 
 /** Decide what goes in the bundle. `build` supplies the media the compiler already checked. */
 export async function planBundle(root: string, manifest: Manifest, build?: Build): Promise<BundlePlan> {
-  const plan: BundlePlan = { files: [], bytes: 0, diagnostics: [] };
+  const plan: BundlePlan = { files: [], drafts: [], bytes: 0, diagnostics: [] };
   const referenced = new Set((build?.assets ?? []).map((a) => a.sourcePath));
   const manifestInfo = await lstat(path.join(root, MANIFEST_FILE));
   if (manifestInfo.isSymbolicLink()) {

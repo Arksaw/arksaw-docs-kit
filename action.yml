@@ -13,6 +13,13 @@ inputs:
       (see https://projects.arksaw.com/projects/arksaw-docs/docs/publishing/publishing-from-ci for an expression that does this).
     required: false
     default: 'false'
+  check-skills:
+    description: >-
+      "true" fails the check when the project's Claude Code skills (.claude/skills/arksaw-docs-*)
+      are older than this kit, missing or retired. "false" only reports it. A project with no kit
+      skills is never affected.
+    required: false
+    default: 'true'
   working-directory:
     description: Folder holding arksaw.yaml, relative to the workspace.
     required: false
@@ -48,7 +55,13 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         ARKSAW_SITE: ${{ inputs.site-url }}
-      run: node "$GITHUB_ACTION_PATH/dist/cli.cjs" check
+        CHECK_SKILLS: ${{ inputs.check-skills }}
+      run: |
+        if [ "$CHECK_SKILLS" = "false" ]; then
+          node "$GITHUB_ACTION_PATH/dist/cli.cjs" check --no-skills
+        else
+          node "$GITHUB_ACTION_PATH/dist/cli.cjs" check
+        fi
 
     - name: Publish docs
       if: inputs.publish == 'true'
