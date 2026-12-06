@@ -45,22 +45,30 @@ export function summary(result: { errors: number; warnings: number }): string {
   return parts.join(', ');
 }
 
-export async function checkCommand(ctx: Context, root: string, opts: { drafts?: boolean }): Promise<number> {
+export async function checkCommand(ctx: Context, root: string, opts: { drafts?: boolean; skills?: boolean }): Promise<number> {
   const result = await runCheck(root, opts.drafts);
   printDiagnostics(ctx, result.diagnostics);
   const pages = result.build.pages.length;
   const updates = result.build.updates.length;
   ctx.err(`checked ${pages} page${pages === 1 ? '' : 's'} and ${updates} update${updates === 1 ? '' : 's'}: ${summary(result)}\n`);
-  // Not a content diagnostic: a separate notice on stderr that never changes the exit code.
+  // Not content diagnostics: the site never sees the skills, so they are reported apart, on
+  // stderr. They fail the check all the same, because an agent writing with last release's skills
+  // follows last release's rules; --no-skills turns the failure back into a notice.
   const { outdated, missing, retired } = await skillsCurrency(root).catch(() => ({ outdated: [], missing: [], retired: [] }));
+  const enforce = opts.skills !== false;
+  const label = enforce ? 'error' : 'notice';
   if (outdated.length) {
-    ctx.err(`notice: ${outdated.length} Claude Code skill${outdated.length === 1 ? ' is' : 's are'} older than this kit (${outdated.join(', ')}); run "arksaw-docs skills install" to update\n`);
+    ctx.err(`${label}: ${outdated.length} Claude Code skill${outdated.length === 1 ? ' is' : 's are'} older than this kit (${outdated.join(', ')}); run "arksaw-docs skills install" to update\n`);
   }
   if (missing.length) {
-    ctx.err(`notice: ${missing.length} Claude Code skill${missing.length === 1 ? '' : 's'} this kit ships ${missing.length === 1 ? 'is' : 'are'} not installed (${missing.join(', ')}); run "arksaw-docs skills install" to add ${missing.length === 1 ? 'it' : 'them'}\n`);
+    ctx.err(`${label}: ${missing.length} Claude Code skill${missing.length === 1 ? '' : 's'} this kit ships ${missing.length === 1 ? 'is' : 'are'} not installed (${missing.join(', ')}); run "arksaw-docs skills install" to add ${missing.length === 1 ? 'it' : 'them'}\n`);
   }
   if (retired.length) {
-    ctx.err(`notice: ${retired.length} Claude Code skill${retired.length === 1 ? '' : 's'} this kit no longer ships ${retired.length === 1 ? 'is' : 'are'} still installed (${retired.join(', ')}); run "arksaw-docs skills remove" and then "arksaw-docs skills install"\n`);
+    ctx.err(`${label}: ${retired.length} Claude Code skill${retired.length === 1 ? '' : 's'} this kit no longer ships ${retired.length === 1 ? 'is' : 'are'} still installed (${retired.join(', ')}); run "arksaw-docs skills remove" and then "arksaw-docs skills install"\n`);
   }
-  return result.errors ? 1 : 0;
+  const stale = outdated.length + missing.length + retired.length > 0;
+  if (stale && enforce) {
+    ctx.err('the project\'s skills do not match this kit, so the check fails; commit the updated skills, or pass --no-skills to check the docs alone\n');
+  }
+  return result.errors || (stale && enforce) ? 1 : 0;
 }

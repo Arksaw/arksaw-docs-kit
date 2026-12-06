@@ -76,7 +76,7 @@ House style: describe the current design only, a summary on every page, a captio
 npx arksaw-docs skills install
 ```
 
-This writes the kit's skills to `.claude/skills/arksaw-docs-*/SKILL.md`; commit them. `npx arksaw-docs skills list` shows their state; re-run `install` after upgrading the kit (`check` prints a notice when they are older than the kit).
+This writes the kit's skills to `.claude/skills/arksaw-docs-*/SKILL.md`; commit them. `npx arksaw-docs skills list` shows their state; re-run `install` after upgrading the kit, in the same change as the new pin: `check` fails, locally and in CI, when the installed skills are older than the kit, when one it ships is missing, or when one it no longer ships remains (`check --no-skills`, or `check-skills: 'false'` on the action, only reports it).
 
 ## 6. CI and registration
 
