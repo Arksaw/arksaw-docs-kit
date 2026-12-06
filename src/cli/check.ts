@@ -6,7 +6,7 @@ import type { Build, Diagnostic } from '../types';
 import { compareStrings, formatDiagnostic } from '../util';
 import { planBundle, type BundlePlan } from './bundle';
 import { CliError, type Context } from './context';
-import { outdatedSkills } from './skills';
+import { skillsCurrency } from './skills';
 
 export interface CheckResult {
   build: Build;
@@ -52,9 +52,15 @@ export async function checkCommand(ctx: Context, root: string, opts: { drafts?: 
   const updates = result.build.updates.length;
   ctx.err(`checked ${pages} page${pages === 1 ? '' : 's'} and ${updates} update${updates === 1 ? '' : 's'}: ${summary(result)}\n`);
   // Not a content diagnostic: a separate notice on stderr that never changes the exit code.
-  const outdated = await outdatedSkills(root).catch(() => []);
+  const { outdated, missing, retired } = await skillsCurrency(root).catch(() => ({ outdated: [], missing: [], retired: [] }));
   if (outdated.length) {
     ctx.err(`notice: ${outdated.length} Claude Code skill${outdated.length === 1 ? ' is' : 's are'} older than this kit (${outdated.join(', ')}); run "arksaw-docs skills install" to update\n`);
+  }
+  if (missing.length) {
+    ctx.err(`notice: ${missing.length} Claude Code skill${missing.length === 1 ? '' : 's'} this kit ships ${missing.length === 1 ? 'is' : 'are'} not installed (${missing.join(', ')}); run "arksaw-docs skills install" to add ${missing.length === 1 ? 'it' : 'them'}\n`);
+  }
+  if (retired.length) {
+    ctx.err(`notice: ${retired.length} Claude Code skill${retired.length === 1 ? '' : 's'} this kit no longer ships ${retired.length === 1 ? 'is' : 'are'} still installed (${retired.join(', ')}); run "arksaw-docs skills remove" and then "arksaw-docs skills install"\n`);
   }
   return result.errors ? 1 : 0;
 }

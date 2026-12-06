@@ -1,7 +1,7 @@
 // Shipped Claude Code skills, `skills install|list|remove`, the check notice, and `init`.
 
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
@@ -202,6 +202,17 @@ describe('skills install, list and remove', () => {
     expect(await runCli(['check'], failing)).toBe(1);
     expect(failing.stdout).not.toContain('notice');
     expect(failing.stderr).toContain('notice:');
+
+    // A skill the kit ships and the project lacks, and one a kit installed that is no longer shipped.
+    const [, second] = await shippedSkills();
+    await rm(path.dirname(skillFile(root, second!.name)), { recursive: true });
+    await mkdir(path.dirname(skillFile(root, 'arksaw-docs-gone')), { recursive: true });
+    await writeFile(skillFile(root, 'arksaw-docs-gone'), withProvenance(skill!.content.replace(`name: ${skill!.name}`, 'name: arksaw-docs-gone'), '0.2.0'));
+    const gaps = ctxFor(root);
+    expect(await runCli(['check'], gaps)).toBe(1);
+    expect(gaps.stderr).toContain(`notice: 1 Claude Code skill this kit ships is not installed (${second!.name}); run "arksaw-docs skills install" to add it`);
+    expect(gaps.stderr).toContain('notice: 1 Claude Code skill this kit no longer ships is still installed (arksaw-docs-gone)');
+    await rm(path.dirname(skillFile(root, 'arksaw-docs-gone')), { recursive: true });
 
     const update = ctxFor(root);
     expect(await runCli(['skills', 'install'], update)).toBe(0);
