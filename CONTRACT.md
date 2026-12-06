@@ -437,7 +437,9 @@ defines for light and dark: `--ak-fg`, `--ak-bg`, `--ak-muted`, `--ak-border`, `
 
 A gzip-compressed tar (`application/gzip`) whose root contains `arksaw.yaml`, the docs folder and
 the updates folder, with paths relative to the project root. It contains no file larger than
-25 MB and no media originals that have a pointer file. Total size limit 250 MB. The site must
+25 MB, no media originals that have a pointer file, and no page or update whose front matter
+says `draft: true` (the CLI leaves drafts out, so a draft never leaves its author's machine; the
+site compiles without drafts either way). Total size limit 250 MB. The site must
 reject absolute paths, `..` segments, links and anything that is not a regular file or directory.
 
 The CLI packs only regular files from real folders inside the real project folder (section 2): a

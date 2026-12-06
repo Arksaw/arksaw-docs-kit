@@ -13,7 +13,8 @@ Before you finish, run `npx arksaw-docs check` and fix every diagnostic it print
 
 - `arksaw.yaml` names the docs folder (default `docs/`). Each folder in it is a section; its `_section.yaml` gives the title and order, and may give a page template (`schema:` or `page:`).
 - Read the section's `index.md` first: it says what belongs there and the shape its pages follow.
-- Edit the page that already covers the subject rather than adding a near-duplicate.
+- Edit the page that already covers the subject rather than adding a near-duplicate. A topic has one home page; from any other page, link to it and repeat none of its explanation, configuration or diagrams.
+- When you delete or rename a page, search the docs for what linked to it, promised it (an index or overview that lists it) or only made sense beside it, and fix those too. `check` finds the broken links, not the leftover sentences.
 
 ## 2. Create the page
 
@@ -39,7 +40,7 @@ nav_order: 3
 
 - `summary`: write one on every page. Without it the first long paragraph is used, which is rarely a good summary.
 - `nav_order`: lower comes first in the sidebar. Leave it out to sort after ordered pages, by title.
-- `draft: true` keeps a page out of the build; links to it become errors. Remove it when the page is ready.
+- `draft: true` keeps a page out of the build and out of what `publish` uploads; links to it become errors. Remove it when the page is ready. Images and other files beside a draft are still uploaded, so keep anything that must stay private outside the docs folder.
 - The first `# heading` is the title. Use exactly one.
 - Quote a front matter value that contains `: ` (YAML).
 
@@ -61,6 +62,8 @@ A published page can be read by anyone, even when the repository is private. Wri
 - **No internal infrastructure:** private IP addresses, internal hostnames, cluster, node and registry names, or the layout of private networks. Say "the registry" or "the cluster"; use `example.com` and `192.0.2.x` in examples.
 - **No private sources:** do not name, quote or link private repositories, internal wikis, tickets or chat, or describe what is in them. A reader cannot follow the link, and the name alone tells them something they should not know.
 - **No real people or customers:** no personal emails, names, account numbers or real customer and financial data. Use made-up examples.
+- **Do not advertise weaknesses.** Not secrets, but a map for an attacker: which sign-in has only a password, what has no backup, complete lists of open ports, versions of services reachable from outside. Describe how the thing works without listing where it is weakest.
+- **Follow the project's publishing and version policy** where its AGENTS.md or CLAUDE.md has one (for example: no version numbers outside one reference page).
 - **Check pasted output.** Command output, logs, config files and stack traces often carry hostnames, paths with usernames, and tokens. Read every pasted block and replace anything internal before committing.
 
 If a page cannot make its point without one of these, it does not belong in the published docs; keep it in the repository outside the docs folder.
@@ -85,6 +88,8 @@ For a rule with edge cases, write the normal case first, then one short subsecti
 npx arksaw-docs check     # every problem, then a summary; exit 1 on any error
 npx arksaw-docs serve     # http://127.0.0.1:8000/, reloads on save; problems show in a box on each page
 ```
+
+If `serve` says the port is in use, another preview already has it and the page in the browser is that project's, not this one: run `npx arksaw-docs serve --port 8001`.
 
 A diagnostic reads `file:line: severity code message`, for example:
 

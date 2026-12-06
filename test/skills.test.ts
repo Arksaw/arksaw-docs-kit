@@ -298,6 +298,7 @@ describe('init', () => {
     const ctx2 = ctxFor(withDocs);
     expect(await runCli(['init'], ctx2)).toBe(1);
     expect(ctx2.stderr).toContain('docs/ (not empty)');
+    expect(ctx2.stderr).toContain('becomes a public page');
     expect(existsSync(path.join(withDocs, 'arksaw.yaml'))).toBe(false);
   });
 

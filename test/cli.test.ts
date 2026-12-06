@@ -162,6 +162,20 @@ describe('build and serve', () => {
   });
 });
 
+describe('serve on a taken port', () => {
+  it('says the port is in use and names --port', async () => {
+    const root = await project();
+    const first = await startServe(ctxFor(root), root, { port: 0, watch: false });
+    try {
+      const port = Number(new URL(first.url).port);
+      await expect(startServe(ctxFor(root), root, { port, watch: false })).rejects.toThrow(`port ${port} on 127.0.0.1 is already in use`);
+      await expect(startServe(ctxFor(root), root, { port, watch: false })).rejects.toThrow(`serve --port ${port + 1}`);
+    } finally {
+      await first.close();
+    }
+  });
+});
+
 describe('new', () => {
   it('fills file templates and finds the next number', () => {
     expect(nextNumber('ft-{n:3}-{slug}.md', ['ft-001-a.md', 'ft-012-b.md', 'template.md'])).toBe(13);
@@ -322,6 +336,21 @@ describe('network commands against a fake site', () => {
       'docs/notes/index.md',
       'updates/2026-11-30-hello.md',
     ]);
+    expect(build.diagnostics).toEqual([]);
+  });
+
+  it('leaves draft pages and updates out of the bundle', async () => {
+    const root = await project();
+    await writeFile(path.join(root, 'docs/notes/secret.md'), '---\nsummary: Not ready.\ndraft: true\n---\n# Secret\n\n## Question\n\n## Recommendation\n');
+    await writeFile(path.join(root, 'docs/notes/not-a-draft.md'), '---\nsummary: Says draft only in its text.\n---\n# Ready\n\n## Question\n\ndraft: true\n\n## Recommendation\n');
+    await writeFile(path.join(root, 'updates/2026-12-01-soon.md'), '---\ndraft: true\n---\n# Soon\n\nNot yet.\n');
+    expect(await runCli(['login'], ctxFor(home, { ARKSAW_SITE: site.url }))).toBe(0);
+    const ctx = ctxFor(root, { ARKSAW_SITE: site.url });
+    expect(await runCli(['publish', '--commit', SHA], ctx)).toBe(0);
+    const build = [...site.builds.values()].at(-1)!;
+    expect(build.files).toContain('docs/notes/not-a-draft.md');
+    expect(build.files).not.toContain('docs/notes/secret.md');
+    expect(build.files).not.toContain('updates/2026-12-01-soon.md');
     expect(build.diagnostics).toEqual([]);
   });
 

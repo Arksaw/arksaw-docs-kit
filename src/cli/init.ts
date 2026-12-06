@@ -125,7 +125,10 @@ export async function initCommand(ctx: Context, root: string, opts: InitOptions)
     if (entries.length && !existing.includes('docs/index.md')) existing.push('docs/ (not empty)');
   }
   if (existing.length) {
-    throw new CliError(`refusing to overwrite existing files: ${existing.join(', ')}. init is for a project without docs`);
+    const publicNote = existing.includes('docs/ (not empty)')
+      ? '. Every Markdown file in the docs folder becomes a public page, so move internal notes, plans and runbooks out before making it the docs folder'
+      : '';
+    throw new CliError(`refusing to overwrite existing files: ${existing.join(', ')}. init is for a project without docs${publicNote}`);
   }
 
   for (const [rel, content] of Object.entries(files)) {
@@ -153,6 +156,7 @@ export async function initCommand(ctx: Context, root: string, opts: InitOptions)
       '  npx arksaw-docs check                 # should report no problems',
       '  npx arksaw-docs serve                 # preview',
       '  npx arksaw-docs skills install        # Claude Code skills for writing these docs',
+      `Every Markdown file in docs/ becomes a public page once ${branch} publishes, linked or not; keep internal material in another folder.`,
       `Before the first publish, register this repository, branch (${branch}) and slug (${slug}) on the site; see the arksaw-docs-ci skill or https://projects.arksaw.com/projects/arksaw-docs/docs/publishing/publishing-from-ci.`,
       '',
     ].join('\n'),

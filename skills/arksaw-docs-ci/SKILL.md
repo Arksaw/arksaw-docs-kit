@@ -120,7 +120,7 @@ Either way: write one file (bundle `$ref`s to other files into it; `check` rejec
 
 ## One-time setup
 
-1. **Register the project on the site** (an Arksaw admin does this): the repository `owner/name`, the branch that publishes, and the project slug, which must equal `project.slug` in `arksaw.yaml`.
+1. **Register the project on the site** (an Arksaw admin does this): the repository `owner/name`, the branch that publishes, and the project slug, which must equal `project.slug` in `arksaw.yaml`. The registered branch must be the one the workflow publishes from, normally the repository's default branch: rename the branch before asking for the registration, not after, or every publish is rejected with `wrong_branch` until the registration is changed. From the first publish on, every Markdown file in the docs folder is a public page and every other file there is uploaded to the site, so move internal material out first.
 2. **The project repository must allow GitHub-authored actions** (Settings, Actions, General: allow actions created by GitHub, for `actions/checkout`), and actions from the Arksaw organisation.
 3. **The kit repository must be shared with the organisation**: in `Arksaw/arksaw-docs-kit`, Settings, Actions, General, Access: "Accessible from repositories in the 'Arksaw' organization". Without it the workflow fails at "Set up job" with "repository not found".
 
