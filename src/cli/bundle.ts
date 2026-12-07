@@ -142,7 +142,5 @@ export async function packBundle(root: string, plan: BundlePlan): Promise<Buffer
     },
     plan.files.map((f) => f.rel),
   );
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream as AsyncIterable<Buffer>) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks);
+  return Buffer.from(await new Response(stream).arrayBuffer());
 }

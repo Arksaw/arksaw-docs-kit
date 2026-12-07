@@ -7,7 +7,6 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Readable } from 'node:stream';
 import { extract } from 'tar';
 import { compileProject } from '../src/index';
 import type { Diagnostic } from '../src/types';
@@ -141,9 +140,7 @@ export class FakeSite {
       const bundle = await this.body(req);
       const dir = await mkdtemp(path.join(tmpdir(), 'fake-site-'));
       try {
-        await new Promise<void>((resolve, reject) => {
-          Readable.from(bundle).pipe(extract({ cwd: dir, strict: true })).on('finish', resolve).on('error', reject);
-        });
+        await extract({ input: bundle, cwd: dir, strict: true });
         const build = await compileProject(dir);
         if (build.manifest.project.slug !== this.registeredSlug) {
           return this.json(res, 403, { error: 'slug_mismatch', message: `registered as ${this.registeredSlug}` });
