@@ -1,6 +1,6 @@
 {
   "name": "@arksaw/docs-kit",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Documentation compiler, CLI and GitHub action for Arksaw project docs.",
   "private": true,
   "license": "Apache-2.0",

@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: Arksaw/arksaw-docs-kit@v0.6.1
+      - uses: Arksaw/arksaw-docs-kit@v0.7.0
 
   # Pushes to the default branch, and manual runs from it: check, then publish. Only this job
   # has id-token: write, for the GitHub OIDC token that publishing sends.
@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: Arksaw/arksaw-docs-kit@v0.6.1
+      - uses: Arksaw/arksaw-docs-kit@v0.7.0
         with:
           publish: 'true'
 ```
@@ -76,7 +76,7 @@ What it does, and why each part is there:
 
 - **Pull requests run `check` only**, in the `docs` job. They never publish, and have no path filter, so a required "Docs" check always reports (a path-filtered required check waits forever on pull requests that do not touch docs).
 - **Pushes to the default branch, and manual runs (`workflow_dispatch`) from it, publish**, in the `publish` job. The push trigger is path-filtered to the docs, so unrelated pushes do not publish.
-- **Pin the action to a tag** (`@v0.6.1` here) and keep it in step with the kit version in the project's `package.json` (`github:Arksaw/arksaw-docs-kit#v0.6.1`), so CI checks with the same rules as your laptop. Upgrade both together, and run `npx arksaw-docs skills install` in the same change: the check fails when the project's installed skills do not match the kit that runs it.
+- **Pin the action to a tag** (`@v0.7.0` here) and keep it in step with the kit version in the project's `package.json` (`github:Arksaw/arksaw-docs-kit#v0.7.0`), so CI checks with the same rules as your laptop. Upgrade both together, and run `npx arksaw-docs skills install` in the same change: the check fails when the project's installed skills do not match the kit that runs it.
 - **Permissions are per job**: `contents: read` for the checkout in both, and `id-token: write`, for the GitHub OIDC token publish sends, on the `publish` job only. The `docs` job runs on pull requests, with whatever they change (the docs, and any generator you add), so it must never be able to ask for that token: do not grant `id-token: write` at the top of the workflow or on the `docs` job. There are no stored secrets; do not add an Arksaw token secret.
 - **Concurrency**: one publish at a time per repository; a newer push replaces a queued older one, so an older publish can never finish last. A newer check of the same pull request replaces the older one.
 - **Never publish from `pull_request_target`, `issue_comment` or `workflow_run`.** Those events run with the base repository's permissions on behalf of code or people that may not be trusted; the site rejects their tokens (`untrusted_event`).
@@ -111,7 +111,7 @@ A page with `::openapi{src="api/openapi.yaml"}` needs that file when `check` and
           node-version: 24
       - run: npm ci
       - run: npm run openapi -- --output docs/api/openapi.yaml   # the project's own generator
-      - uses: Arksaw/arksaw-docs-kit@v0.6.1   # in the publish job, with its "with: publish" as above
+      - uses: Arksaw/arksaw-docs-kit@v0.7.0   # in the publish job, with its "with: publish" as above
 ```
 
 Locally, run the same generator before `npx arksaw-docs check` or `serve` (a `docs:openapi` script helps), or `check` reports the file missing.

@@ -44,7 +44,7 @@ with the site's documentation; its source is `docs/` in `Arksaw/arksaw-docs`. Th
 ## Using it in a project
 
 ```sh
-npm i -D github:Arksaw/arksaw-docs-kit#v0.6.1   # the prepare script builds it on install
+npm i -D github:Arksaw/arksaw-docs-kit#v0.7.0   # the prepare script builds it on install
 npx arksaw-docs init                             # once: arksaw.yaml, docs/, updates/, the workflow
 npx arksaw-docs skills install                   # Claude Code skills in .claude/skills/
 npx arksaw-docs check                            # file:line: severity code message
