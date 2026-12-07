@@ -10,6 +10,7 @@ import { mediaPushCommand } from '../src/cli/media';
 import { migrateMarkdown } from '../src/cli/migrate';
 import { listFiles, startServe } from '../src/cli/preview';
 import { fillTemplate, nextNumber } from '../src/cli/new';
+import { FONT_FACES } from '../src/site/chrome';
 import { compileProject } from '../src/index';
 import { FakeSite } from './fake-site';
 import { makeProject, MANIFEST, PNG, tempDir } from './helpers';
@@ -107,6 +108,7 @@ describe('build and serve', () => {
     const sha = createHash('sha256').update(PNG).digest('hex');
     expect(files).toEqual([
       '.arksaw-docs-site',
+      ...FONT_FACES.map((f) => `_assets/fonts/${f.file}`).sort(),
       '_assets/site.css',
       '_assets/site.js',
       `_media/${sha}.png`,
@@ -120,9 +122,15 @@ describe('build and serve', () => {
     expect(first).toContain(`<img class="ak-image" src="../_media/${sha}.png" alt="Pic"`);
     expect(first).toContain('<div class="ak-content"'.slice(0, 0));
     expect(first).toContain('<article class="ak-content">');
-    expect(first).toContain('rel="prev"><span class="pager-label">Previous</span>Notes</a>');
+    expect(first).toContain('rel="prev"><span class="aside">previous</span> Notes</a>');
+    // The contents tree, as on the site: a section is open only on the pages inside it.
+    expect(first).toContain('<details open>\n<summary><a href="index.html">Notes</a></summary>');
     const home = await readFile(path.join(out, 'index.html'), 'utf8');
-    expect(home).toContain('<a href="notes/index.html">Notes</a>');
+    expect(home).toContain('<details>\n<summary><a href="notes/index.html">Notes</a></summary>');
+    expect(home).not.toContain('<details open>');
+    // The site's typeface is served from the preview itself.
+    const css = await readFile(path.join(out, '_assets/site.css'), 'utf8');
+    expect(css).toContain('url(fonts/ibm-plex-mono-latin-400-normal.woff2)');
     expect(await runCli(['build', '--out', '.'], ctxFor(root))).toBe(1);
   });
 
