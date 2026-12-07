@@ -3,7 +3,7 @@
   "version": "0.6.0",
   "description": "Documentation compiler, CLI and GitHub action for Arksaw project docs.",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Arksaw/arksaw-docs-kit.git"

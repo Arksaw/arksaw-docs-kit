@@ -63,8 +63,7 @@ npx arksaw-docs docs read arksaw-docs format/media  # a page's Markdown; add --j
 ```
 
 The docs workflow a project uses is written by `init` and documented, with the GitHub Actions
-permissions it needs and the repository setting that lets other Arksaw repositories use this private
-action, at https://projects.arksaw.com/projects/arksaw-docs/docs/publishing/publishing-from-ci. The
+permissions it needs, at https://projects.arksaw.com/projects/arksaw-docs/docs/publishing/publishing-from-ci. The
 seven shipped skills and how installed copies are tracked are described at
 https://projects.arksaw.com/projects/arksaw-docs/docs/publishing/skills.
 
@@ -104,3 +103,8 @@ skills/               the Claude Code skills `skills install` copies into projec
 test/                 tests, a fake site server, small synthetic fixtures; test/browser: Chromium
 action.yml            the shared composite action
 ```
+
+## Licence
+
+Apache-2.0; see `LICENSE`. The bundled Mermaid script carries its own notices in
+`dist/browser/THIRD_PARTY_NOTICES.txt`.
