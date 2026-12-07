@@ -97,7 +97,8 @@ src/client/           @arksaw/docs-kit/client: read API client and read commands
 src/browser/          the Mermaid script, bundled into dist/browser/ with Mermaid inside: host
                       page (mermaid.ts), renderer frame (renderer.ts), final allowlist (sanitize.ts)
 src/schema/           _section.yaml schemas and the shared presets
-src/site/             the static preview site used by serve and build
+src/site/             the static preview site used by serve and build, styled like a docs page
+                      on the site (chrome.ts copies the site's palette, typeface and layout)
 src/cli/              the arksaw-docs commands (templates.ts: the project docs workflow)
 skills/               the Claude Code skills `skills install` copies into projects
 test/                 tests, a fake site server, small synthetic fixtures; test/browser: Chromium
@@ -107,4 +108,5 @@ action.yml            the shared composite action
 ## Licence
 
 Apache-2.0; see `LICENSE`. The bundled Mermaid script carries its own notices in
-`dist/browser/THIRD_PARTY_NOTICES.txt`.
+`dist/browser/THIRD_PARTY_NOTICES.txt`. The preview serves IBM Plex Mono from the
+`@fontsource/ibm-plex-mono` dependency, under the SIL Open Font License 1.1.

@@ -376,9 +376,9 @@ describe('the Mermaid script', () => {
     }));
     expect(state.figures).toEqual(['mermaid/labels drawn', 'mermaid/state drawn', 'mermaid/sequence drawn', 'mermaid/directive drawn', 'mermaid/shape failed']);
     // The server saw the page and its three files (the script twice: page and renderer), nothing else.
-    expect(hits.filter((h) => !/^open\/(vectors\.html|_assets\/(site\.css|site\.js|mermaid\.js))$/.test(h))).toEqual([]);
+    expect(hits.filter((h) => !/^open\/(vectors\.html|_assets\/(site\.css|site\.js|mermaid\.js|fonts\/[a-z0-9-]+\.woff2))$/.test(h))).toEqual([]);
     // The browser did not even attempt anything else (an attempt blocked by a policy counts).
-    expect([...requests, ...outside].filter((u) => !/\/open\/(vectors\.html|_assets\/(site\.css|site\.js|mermaid\.js))$/.test(u))).toEqual([]);
+    expect([...requests, ...outside].filter((u) => !/\/open\/(vectors\.html|_assets\/(site\.css|site\.js|mermaid\.js|fonts\/[a-z0-9-]+\.woff2))$/.test(u))).toEqual([]);
     expect(state.config).toBe('undefined');
     expect(state.config2).toBe('undefined');
     expect(state.interactive).toEqual([]);
@@ -471,7 +471,7 @@ describe('the Mermaid script', () => {
         height: p ? p.getBoundingClientRect().height : 0,
         colour: p ? getComputedStyle(p).color : '',
         heading: h ? h.getBoundingClientRect().height : 0,
-        nav: document.querySelector('nav.site-nav')?.closest('svg') ? 'swallowed' : 'ok',
+        nav: document.querySelector('nav.docs-nav')?.closest('svg') ? 'swallowed' : 'ok',
       };
     });
     expect(after).toMatchObject({ found: true, insideSvg: false, nav: 'ok' });
@@ -521,8 +521,8 @@ describe('the Mermaid script', () => {
     await page.waitForTimeout(500);
     const states = await page.evaluate(() => [...document.querySelectorAll('figure.ak-mermaid')].map((f) => f.getAttribute('data-ak-mermaid')));
     expect(states.length).toBe(4);
-    expect(hits.filter((h) => !/^open\/(indirect\.html|_assets\/(site\.css|site\.js|mermaid\.js))$/.test(h))).toEqual([]);
-    expect([...requests, ...outside].filter((u) => !/\/open\/(indirect\.html|_assets\/(site\.css|site\.js|mermaid\.js))$/.test(u))).toEqual([]);
+    expect(hits.filter((h) => !/^open\/(indirect\.html|_assets\/(site\.css|site\.js|mermaid\.js|fonts\/[a-z0-9-]+\.woff2))$/.test(h))).toEqual([]);
+    expect([...requests, ...outside].filter((u) => !/\/open\/(indirect\.html|_assets\/(site\.css|site\.js|mermaid\.js|fonts\/[a-z0-9-]+\.woff2))$/.test(u))).toEqual([]);
     const css = await page.evaluate(() => [...document.adoptedStyleSheets].flatMap((sh) => [...sh.cssRules].map((r) => r.cssText)).join('\n') + [...document.querySelectorAll('.ak-mermaid-diagram [style]')].map((e) => e.getAttribute('style')).join('\n'));
     expect(css).not.toMatch(/--x|var\(|url\(|probe|other\.invalid|\\/);
     await page.close();
