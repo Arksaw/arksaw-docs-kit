@@ -12,7 +12,7 @@
 import { commandHelp, parseArgs, UsageError, type CommandSpec, type OptionSpec, type Parsed } from './args';
 import { ApiError, createClient, InvalidRequestError, normaliseSite, type Client } from './client';
 import { cleanBody, cleanLine, cleanOutput, deepClean, jsonText, literal, shellWord, shown } from './safe';
-import type { MediaItemDetail, MediaItemSummary, MediaKind, MediaUsage, NavSection, ProjectSummary } from './types';
+import type { MediaItemDetail, MediaItemSummary, MediaKind, MediaUsage, NavSection, NoteSummary, ProjectSummary, UpdateDetail } from './types';
 
 export type { ArgumentSpec, CommandSpec, OptionSpec } from './args';
 
@@ -143,6 +143,45 @@ const specs: (CommandSpec & { run: (p: Parsed, x: Run) => Promise<void>; notFoun
     },
   },
   {
+    name: 'tags',
+    summary: 'List every tag with how many projects and updates carry it, or show what carries one.',
+    usage: 'tags [<tag>] [--json]',
+    arguments: [{ name: 'tag', required: false, description: 'show the projects and updates with this tag; every tag when absent' }],
+    options: [...COMMON],
+    details:
+      'The list puts the most used tags first; with equal use, in alphabetical order. Projects carry tags from arksaw.yaml, updates from their front matter; docs pages and media have none. Only tags something you can read carries are listed.',
+    notFound: (_p, x) => `list tags: ${x.cmd('tags')}`,
+    run: async (p, x) => {
+      const tag = p.args.tag;
+      if (tag === '') throw new UsageError('<tag> is empty');
+      if (tag !== undefined) {
+        const res = await x.client.tag(tag);
+        if (x.json) return x.out(jsonText(res));
+        const t = x.view(res);
+        const lines = [x.style.bold(`${shown(t.tag)}  ${tagUse(t.projects.length, t.notes.length)}`)];
+        if (t.projects.length) lines.push('', 'Projects:', '', t.projects.map((pr) => projectBlock(pr, x)).join('\n').trimEnd());
+        if (t.notes.length) lines.push('', 'Updates:', '', t.notes.map((n) => noteBlock(n, x)).join('\n\n'));
+        return x.out(`${lines.join('\n')}\n`);
+      }
+      const res = await x.client.tags();
+      if (x.json) return x.out(jsonText(res));
+      const use = (t: { projects: number; notes: number }) => t.projects + t.notes;
+      const tags = x.view(res).tags.sort((a, b) => use(b) - use(a) || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
+      if (!tags.length) return x.out('no tags\n');
+      const once = tags.filter((t) => use(t) === 1).length;
+      const w = Math.max(...tags.map((t) => shown(t.tag).length));
+      x.out(
+        [
+          `${tags.length} tag${tags.length === 1 ? '' : 's'}, most used first${once ? `; ${once} used only once` : ''}`,
+          `show one: ${x.cmd('tags', [ph('<tag>')], [], tags.some((t) => t.tag.startsWith('-')))}`,
+          '',
+          ...tags.map((t) => `${shown(t.tag).padEnd(w)}  ${tagUse(t.projects, t.notes)}`),
+          '',
+        ].join('\n'),
+      );
+    },
+  },
+  {
     name: 'docs ls',
     summary: "List a project's docs pages as a tree, each with the path to give \"docs read\".",
     usage: 'docs ls <slug> [--long] [--json]',
@@ -237,6 +276,7 @@ const specs: (CommandSpec & { run: (p: Parsed, x: Run) => Promise<void>; notFoun
       for (const u of list.updates) {
         lines.push(`${day(u.date)}  ${shown(u.slug)}  ${u.title}`);
         if (u.summary) lines.push(...wrap(u.summary, x.io.columns, '  ').map((l) => x.style.dim(l)));
+        if (u.tags.length) lines.push(`  tags: ${u.tags.join(', ')}`);
       }
       if (list.nextCursor) {
         const opts: [string, string?][] = limit ? [['--limit', String(limit)]] : [];
@@ -254,7 +294,8 @@ const specs: (CommandSpec & { run: (p: Parsed, x: Run) => Promise<void>; notFoun
       { name: 'update', required: true, description: 'update slug, from "updates <slug>"' },
     ],
     options: [RAW, ...COMMON],
-    details: 'Control characters other than newline and tab are removed unless --raw.',
+    details:
+      'The front matter shows the tags; an update whose source has none there (one written on the site) gets a "tags:" line above it. Control characters other than newline and tab are removed. --raw does neither.',
     notFound: (p, x) => `list updates: ${x.cmd('updates', [p.args.slug])}`,
     run: async (p, x) => {
       const u = await x.client.update(p.args.slug!, p.args.update!);
@@ -263,7 +304,8 @@ const specs: (CommandSpec & { run: (p: Parsed, x: Run) => Promise<void>; notFoun
         throw new ApiError(200, 'no_source', `the site has no stored source for this update (it went live before sources were kept); republish the project, or see its HTML with --json`, u.url);
       }
       if (typeof u.markdown !== 'string') throw new TypeError('the update response has no markdown');
-      x.out(body(u.markdown, Boolean(p.options.raw)));
+      const raw = Boolean(p.options.raw);
+      x.out(`${raw ? '' : missingTags(x.view(u))}${body(u.markdown, raw)}`);
     },
   },
   {
@@ -598,6 +640,31 @@ function projectBlock(pr: ProjectSummary, x: Run): string {
   if (m) lines.push(`  ${m}`);
   lines.push(`  ${pr.hasDocs ? x.cmd('docs ls', [pr.slug]) : `no docs; ${x.cmd('project', [pr.slug])}`}`);
   return `${lines.join('\n')}\n`;
+}
+
+/** How much a tag is used: "1 project, 4 updates"; a count of zero is left out. */
+function tagUse(projects: number, updates: number): string {
+  const count = (n: number, what: string) => n > 0 && `${n} ${what}${n === 1 ? '' : 's'}`;
+  return [count(projects, 'project'), count(updates, 'update')].filter(Boolean).join(', ') || 'unused';
+}
+
+/** An update found by tag, with the command that reads it. */
+function noteBlock(n: NoteSummary, x: Run): string {
+  const lines = [`${day(n.date)}  ${n.title}${n.project ? ` (${shown(n.project)})` : ''}`];
+  if (n.summary) lines.push(...wrap(n.summary, x.io.columns, '  ').map((l) => x.style.dim(l)));
+  if (n.tags.length) lines.push(`  tags: ${n.tags.join(', ')}`);
+  // The note of a repository's update is "<project>--<update>"; "updates read" takes the update's own slug.
+  const prefix = `${n.project}--`;
+  const slug = n.slug.startsWith(prefix) ? n.slug.slice(prefix.length) : n.slug;
+  lines.push(`  ${n.project ? x.cmd('updates read', [n.project, slug]) : x.cmd('api', [`/notes/${encodeURIComponent(n.slug)}`])}`);
+  return lines.join('\n');
+}
+
+/** A line with an update's tags when its source has no front matter that shows them, else "". */
+function missingTags(u: UpdateDetail): string {
+  if (!u.tags.length) return '';
+  const front = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(u.markdown ?? '')?.[1];
+  return front !== undefined && /^tags[ \t]*:/m.test(front) ? '' : `tags: ${u.tags.join(', ')}\n\n`;
 }
 
 function where(u: MediaUsage): string {

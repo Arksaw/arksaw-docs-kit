@@ -726,6 +726,7 @@ command behaves the same in both. The read commands:
 |---|---|
 | `projects [--tag <tag>]` | every project |
 | `project <slug>` | one project: description, docs, recent updates |
+| `tags [<tag>]` | every tag with its project and update counts, most used first; or one tag's projects and updates |
 | `docs ls <slug> [--long]` | the project's pages as a tree; `--long` adds summaries |
 | `docs read <slug> [<path>]` | a page as Markdown (the docs home without a path) |
 | `updates <slug> [--limit <n>] [--cursor <c>]` and `updates read <slug> <update>` | updates |
@@ -741,7 +742,10 @@ Every read command takes `--json` (the API response, unformatted), `--site <url>
 `?format=markdown`, so its JSON has no `html`. Output without `--json` is plain text meant to be
 read by a person or a language model: no colour unless the terminal supports it, no decoration
 that wastes tokens, and every listing names the command that goes one level deeper. `docs read`
-and `updates read` print the `markdown` field exactly. A failed request prints the API's
+and `updates read` print the `markdown` field exactly, except that `updates read` without `--raw`
+puts a `tags:` line above a source whose front matter does not show the update's tags (one written
+on the site). `tags <tag>` suggests `updates read <project> <update>` for a note whose slug is
+`<project>--<update>`, as a repository's updates have. A failed request prints the API's
 `message` to stderr and exits 1 (after a `404`, also the command that lists what exists); bad
 usage exits 2. `updates read` is always the subcommand, so a project whose slug is `read` lists
 its updates with `api /projects/read/updates`.

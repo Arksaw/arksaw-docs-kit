@@ -136,6 +136,7 @@ describe('argument parsing', () => {
     expect(readCommands.map((c) => c.name)).toEqual([
       'projects',
       'project',
+      'tags',
       'docs ls',
       'docs read',
       'updates',
@@ -341,6 +342,7 @@ describe('read commands', () => {
         '',
         '2026-11-03  2026-11-03-update-3  Update 3',
         '  Summary of update 3.',
+        '  tags: milestone, tooling',
         '2026-11-02  2026-11-02-update-2  Update 2',
         '  Summary of update 2.',
         '',
@@ -349,7 +351,74 @@ describe('read commands', () => {
       ].join('\n'),
     );
     expect((await run(['updates', 'docs-kit', '--limit', '2', '--cursor', '2'])).out).not.toContain('more:');
-    expect(await run(['updates', 'read', 'docs-kit', '2026-11-01-update-1'])).toEqual({ code: 0, out: '# Update 1\n\nText 1.\n', err: '' });
+    expect(await run(['updates', 'read', 'docs-kit', '2026-11-01-update-1'])).toEqual({ code: 0, out: 'tags: milestone\n\n# Update 1\n\nText 1.\n', err: '' });
+  });
+
+  it('updates read adds a tags line only when the front matter has none, and never with --raw', async () => {
+    const read = async (markdown: string, tags: string[], ...more: string[]) => {
+      site.override = (p) => (p.endsWith('/updates/u') ? { ...site.updates()[0], markdown, tags } : undefined);
+      try {
+        return (await run(['updates', 'read', 'docs-kit', 'u', ...more], { terminal: false })).out;
+      } finally {
+        site.override = null;
+      }
+    };
+    for (const own of ['---\nsummary: S.\ntags: [a]\n---\n\n# T\n', '---\ntags:\n  - a\n---\n# T\n']) expect(await read(own, ['a'])).toBe(own);
+    const crlf = '---\r\ntags: [a]\r\n---\r\n# T\r\n';
+    expect(await read(crlf, ['a'])).toBe('---\ntags: [a]\n---\n# T\n');
+    for (const none of ['# T\n', '---\nsummary: S.\n---\n# T\n', '# T\n\n---\ntags: in the text\n---\n']) {
+      expect(await read(none, ['a', 'b'])).toBe(`tags: a, b\n\n${none}`);
+      expect(await read(none, [])).toBe(none);
+      expect(await read(none, ['a'], '--raw')).toBe(none);
+    }
+  });
+
+  it('tags lists every tag with its use, most used first', async () => {
+    expect(await run(['tags'])).toEqual({
+      code: 0,
+      out: ['3 tags, most used first; 1 used only once', 'show one: arksaw-docs tags <tag>', '', 'milestone  3 updates', 'tooling    1 project, 1 update', 'hardware   1 project', ''].join('\n'),
+      err: '',
+    });
+    // A token counts private projects too.
+    expect((await run(['tags'], {}, 'arksaw_cli_good')).out).toContain('tooling    2 projects, 1 update\n');
+    site.override = () => ({ tags: [{ tag: 'b', projects: 1, notes: 1 }, { tag: 'a', projects: 0, notes: 2 }] });
+    expect((await run(['tags'])).out).toBe('2 tags, most used first\nshow one: arksaw-docs tags <tag>\n\na  2 updates\nb  1 project, 1 update\n');
+    site.override = () => ({ tags: [] });
+    expect(await run(['tags'])).toEqual({ code: 0, out: 'no tags\n', err: '' });
+    site.override = null;
+  });
+
+  it('tags <tag> shows its projects and updates, each with the command to read it', async () => {
+    expect((await run(['tags', 'tooling'])).out).toBe(
+      [
+        'tooling  1 project, 1 update',
+        '',
+        'Projects:',
+        '',
+        'docs-kit  Docs kit',
+        '  The shared documentation toolkit for Arksaw projects.',
+        '  tags: tooling; updated 2026-11-30',
+        '  arksaw-docs docs ls docs-kit',
+        '',
+        'Updates:',
+        '',
+        '2026-11-03  Update 3 (docs-kit)',
+        '  Summary of update 3.',
+        '  tags: milestone, tooling',
+        '  arksaw-docs updates read docs-kit 2026-11-03-update-3',
+        '',
+      ].join('\n'),
+    );
+    const milestone = await run(['tags', 'milestone']);
+    expect(milestone.out).not.toContain('Projects:');
+    // A note of no project has no "updates read".
+    expect(milestone.out).toContain('\n\n2026-10-01  Hello\n  tags: milestone\n  arksaw-docs api /notes/hello\n');
+    expect((await run(['tags', 'hardware'])).out).not.toContain('Updates:');
+    expect(await run(['tags', 'nope'])).toEqual({ code: 1, out: '', err: 'error: tag nope not found\nlist tags: arksaw-docs tags\n' });
+    site.requests = [];
+    expect((await run(['tags', ''])).code).toBe(2);
+    expect((await run(['tags', 'a', 'b'])).code).toBe(2);
+    expect(site.requests).toEqual([]);
   });
 
   it('search prints one block per result with the exact command to read it', async () => {
@@ -405,7 +474,13 @@ describe('read commands', () => {
 
   it('api prints any endpoint as JSON and refuses other origins', async () => {
     const r = await run(['api', '/tags']);
-    expect(JSON.parse(r.out)).toEqual({ tags: [{ tag: 'tooling', projects: 1, notes: 0 }] });
+    expect(JSON.parse(r.out)).toEqual({
+      tags: [
+        { tag: 'hardware', projects: 1, notes: 0 },
+        { tag: 'milestone', projects: 0, notes: 3 },
+        { tag: 'tooling', projects: 1, notes: 1 },
+      ],
+    });
     const evil = await run(['api', 'https://evil.example/api/v1/tags']);
     expect(evil.code).toBe(2);
     expect(evil.err).toContain('give a path on the site');
@@ -415,6 +490,8 @@ describe('read commands', () => {
     const cases: [string[], string][] = [
       [['projects'], '/api/v1/projects'],
       [['project', 'docs-kit'], '/api/v1/projects/docs-kit'],
+      [['tags'], '/api/v1/tags'],
+      [['tags', 'tooling'], '/api/v1/tags/tooling'],
       [['docs', 'ls', 'docs-kit'], '/api/v1/projects/docs-kit/docs'],
       [['docs', 'read', 'docs-kit', 'cli'], '/api/v1/projects/docs-kit/docs/page?path=cli&format=markdown'],
       [['updates', 'docs-kit'], '/api/v1/projects/docs-kit/updates'],
@@ -665,6 +742,23 @@ describe('hostile content', () => {
     }
   });
 
+  it('tags quotes hostile tags, projects and slugs, and puts -- in the hint when a tag starts with "-"', async () => {
+    const evil = `a b; touch ${marker}`;
+    site.override = (p) =>
+      p === '/api/v1/tags'
+        ? { tags: [{ tag: evil, projects: 1, notes: 0 }, { tag: '-x', projects: 1, notes: 0 }] }
+        : { tag: evil, projects: [], notes: [{ ...site.notes()[0], project: '-p', slug: `-p--${evil}` }, { ...site.notes()[0], project: null, slug: evil }] };
+    const list = (await run(['tags'])).out;
+    expect(list).toContain('show one: arksaw-docs tags -- <tag>\n');
+    expect(list).toContain(`\n'${evil}'  1 project\n`);
+    const lines = (await run(['tags', 'x'])).out.split('\n').filter((l) => l.startsWith('  arksaw-docs '));
+    expect(lines.map((l) => shellWords(l.trim().slice('arksaw-docs '.length)))).toEqual([
+      ['updates', 'read', '--', '-p', evil],
+      ['api', `/notes/${encodeURIComponent(evil)}`],
+    ]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it('docs ls prints paths that paste as one word, and -- in the hint when a path starts with "-"', async () => {
     const paths = evilPaths();
     site.override = (p) =>
@@ -801,6 +895,11 @@ describe('hostile content', () => {
       if (p === '/api/v1/projects') {
         return { projects: [{ ...site.summary('docs-kit'), slug: `evil${SEQUENCES.csi}`, name: NASTY, description: NASTY, tags: [NASTY] }] };
       }
+      const note = { slug: NASTY, title: NASTY, date: NASTY, summary: NASTY, tags: [NASTY], url: NASTY, project: NASTY };
+      if (p === '/api/v1/tags') return { tags: [{ tag: NASTY, projects: 1, notes: 0 }] };
+      if (p === '/api/v1/tags/t') return { tag: NASTY, projects: [{ ...site.summary('docs-kit'), name: NASTY, tags: [NASTY] }], notes: [note, { ...note, project: null }] };
+      if (p === '/api/v1/projects/demo/updates') return { updates: [note], nextCursor: null };
+      if (p === '/api/v1/projects/demo/updates/u') return { ...note, markdown: md };
       if (p.startsWith('/api/v1/search')) return { query: NASTY, results: [{ project: NASTY, type: 'page', path: NASTY, title: NASTY, snippet: NASTY, url: NASTY }] };
       if (p === '/api/v1/projects/demo/docs') {
         return { nav: { title: NASTY, path: '', children: [{ type: 'page', title: NASTY, path: NASTY }] }, order: [], pages: [{ path: NASTY, title: NASTY, summary: NASTY }], commit: NASTY, publishedAt: NASTY };
@@ -812,7 +911,7 @@ describe('hostile content', () => {
       return undefined;
     };
     const outputs: string[] = [];
-    for (const argv of [['projects'], ['search', 'x'], ['docs', 'ls', 'demo', '-l'], ['docs', 'read', 'demo'], ['media', 'history', 'demo', 'mermaid/m']]) {
+    for (const argv of [['projects'], ['tags'], ['tags', 't'], ['updates', 'demo'], ['updates', 'read', 'demo', 'u'], ['search', 'x'], ['docs', 'ls', 'demo', '-l'], ['docs', 'read', 'demo'], ['media', 'history', 'demo', 'mermaid/m']]) {
       for (const extra of [{}, { color: true }]) {
         const r = await run(argv, extra);
         expect(r.code, argv.join(' ')).toBe(0);

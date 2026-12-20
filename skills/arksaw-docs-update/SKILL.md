@@ -38,7 +38,7 @@ The handover is described in [Trainer handover](../docs/flight-tests/ft-005-trai
 ```
 
 - `summary`: one sentence, the news itself. It is what readers see in the list of updates.
-- `tags`: lower-case slugs. Reuse the project's existing tags (look at earlier updates) before inventing one.
+- `tags`: optional lower-case slugs. Run `npx arksaw-docs tags` first and use existing tags that fit. Add a new one only when none fits, it is no near-duplicate of one listed (`tools` beside `tooling`), and it could plausibly apply to more than this one update. No tag is fine.
 - `draft: true` while it is not ready; drafts are not published.
 - One `# Title`. Updates must have one.
 
