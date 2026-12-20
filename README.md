@@ -4,7 +4,7 @@ The shared documentation toolkit for Arksaw projects. One compiler, used three w
 
 - **As a CLI** (`arksaw-docs`) in each project repo: start docs (`init`), check, preview, scaffold,
   migrate and publish docs, upload large media, and install Claude Code skills (`skills`); and,
-  anywhere, read the published docs of every project (`search`, `docs ls`, `docs read`, ...).
+  anywhere, read the published docs of every project (`search`, `tags`, `docs ls`, `docs read`, ...).
 - **As a browser-safe client** (`@arksaw/docs-kit/client`) for the site's read API, with the same
   read commands, so the site's browser terminal runs exactly what the CLI runs.
 - **As a shared GitHub action** (`action.yml`) that checks docs on every push and pull request and
@@ -58,6 +58,7 @@ Reading published docs needs no login for public projects:
 
 ```sh
 npx arksaw-docs search "battery sag"             # matches across projects, each with the command to read it
+npx arksaw-docs tags                             # every tag and how much it is used; tags <tag> shows what carries it
 npx arksaw-docs docs ls arksaw-docs              # a project's page tree
 npx arksaw-docs docs read arksaw-docs format/media  # a page's Markdown; add --json for the API response
 ```

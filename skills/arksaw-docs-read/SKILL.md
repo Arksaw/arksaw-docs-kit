@@ -21,6 +21,7 @@ Public projects need no login and no token. A private project is visible only af
 npx arksaw-docs search <words> [--project <slug>]   # matches across projects, best first
 npx arksaw-docs projects                            # every project, with its slug
 npx arksaw-docs project <slug>                      # description, docs, recent updates
+npx arksaw-docs tags [<tag>]                        # every tag with its use; or what carries one
 npx arksaw-docs docs ls <slug> [-l]                 # the page tree; -l adds summaries
 npx arksaw-docs docs read <slug> [<path>]           # a page's Markdown; no path: the docs home
 npx arksaw-docs updates <slug>                      # dated updates, newest first

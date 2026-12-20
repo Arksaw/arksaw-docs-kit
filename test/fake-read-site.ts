@@ -7,6 +7,7 @@ import type {
   DocsIndex,
   MediaItemDetail,
   MediaItemSummary,
+  NoteSummary,
   ProjectDetail,
   ProjectSummary,
   SearchResult,
@@ -130,7 +131,7 @@ export class FakeReadSite {
       title: `Update ${n}`,
       date: `2026-11-0${n}`,
       summary: `Summary of update ${n}.`,
-      tags: [],
+      tags: n === 3 ? ['milestone', 'tooling'] : n === 1 ? ['milestone'] : [],
       url: `${this.url}/notes/update-${n}`,
       headings: [],
       features: [],
@@ -138,6 +139,12 @@ export class FakeReadSite {
       markdown: n === 2 ? null : `# Update ${n}\n\nText ${n}.`,
       orphanedMedia: [],
     }));
+  }
+
+  /** Every note: docs-kit's updates, as the site names them, and one that belongs to no project. */
+  notes(): NoteSummary[] {
+    const updates = this.updates().map(({ slug, title, date, summary, tags, url }) => ({ slug: `docs-kit--${slug}`, title, date, summary, tags, url, project: 'docs-kit' }));
+    return [...updates, { slug: 'hello', title: 'Hello', date: '2026-10-01', summary: '', tags: ['milestone'], url: `${this.url}/notes/hello`, project: null }];
   }
 
   mediaItems(): MediaItemSummary[] {
@@ -227,7 +234,18 @@ export class FakeReadSite {
       if (query === 'nothing') return this.json(res, 200, { query, results: [] });
       return this.json(res, 200, { query, results: filtered.slice(0, Number(q.get('limit') ?? 20)) });
     }
-    if (p === '/api/v1/tags') return this.json(res, 200, { tags: [{ tag: 'tooling', projects: 1, notes: 0 }] });
+    const tm = /^\/api\/v1\/tags(?:\/([^/]+))?$/.exec(p);
+    if (tm) {
+      const projects = ['docs-kit', 'quad', 'secret'].filter(visible).map((s) => this.summary(s));
+      const tagged = (tag: string) => ({ projects: projects.filter((x) => x.tags.includes(tag)), notes: this.notes().filter((n) => n.tags.includes(tag)) });
+      if (tm[1] === undefined) {
+        const names = [...new Set([...projects, ...this.notes()].flatMap((x) => x.tags))].sort();
+        return this.json(res, 200, { tags: names.map((tag) => ({ tag, projects: tagged(tag).projects.length, notes: tagged(tag).notes.length })) });
+      }
+      const tag = decodeURIComponent(tm[1]);
+      const found = tagged(tag);
+      return found.projects.length || found.notes.length ? this.json(res, 200, { tag, ...found }) : this.notFound(res, `tag ${tag}`);
+    }
 
     const m = /^\/api\/v1\/projects\/([^/]+)(\/.*)?$/.exec(p);
     if (!m) return this.notFound(res, p);

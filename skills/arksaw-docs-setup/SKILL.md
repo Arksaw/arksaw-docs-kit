@@ -34,6 +34,8 @@ docs: docs                   # optional folder names
 updates: updates
 ```
 
+Before choosing `tags`, run `npx arksaw-docs tags` and use existing tags that fit. Add a new one only when none fits, it is no near-duplicate of one listed (`tools` beside `tooling`), and it could plausibly apply to more than this one project. No tag is fine.
+
 ## 3. Choose sections
 
 Each folder in `docs/` is a section with an `index.md` landing page (title, what belongs there, `::toc`) and a `_section.yaml` (`title`, `nav_order`). Create a section per kind of page readers look for, such as specs, hardware, guides, research, tests; rename or replace the starter `guides/` section to fit.
